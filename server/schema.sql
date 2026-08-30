@@ -1,0 +1,53 @@
+-- PostgreSQL Schema for College Class Representative (CR) Digital Voting System
+
+-- Create Users table
+CREATE TABLE IF NOT EXISTS users (
+    id SERIAL PRIMARY KEY,
+    google_sub VARCHAR(255) UNIQUE NOT NULL,
+    email VARCHAR(255) UNIQUE NOT NULL,
+    name VARCHAR(255) NOT NULL,
+    role VARCHAR(50) DEFAULT 'student' CHECK (role IN ('student', 'admin')),
+    has_voted BOOLEAN DEFAULT FALSE,
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
+
+-- Create Candidates table
+CREATE TABLE IF NOT EXISTS candidates (
+    id SERIAL PRIMARY KEY,
+    name VARCHAR(255) NOT NULL,
+    student_id VARCHAR(50) UNIQUE NOT NULL, -- Roll number / ID number
+    photo_url TEXT NOT NULL,
+    manifesto TEXT NOT NULL,
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
+
+-- Create Votes table
+CREATE TABLE IF NOT EXISTS votes (
+    id SERIAL PRIMARY KEY,
+    voter_id INTEGER REFERENCES users(id) ON DELETE CASCADE UNIQUE NOT NULL, -- UNIQUE constraint enforces one vote per student
+    candidate_id INTEGER REFERENCES candidates(id) ON DELETE CASCADE NOT NULL,
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
+
+-- Create Election table (keeps track of the current election status)
+CREATE TABLE IF NOT EXISTS election (
+    id SERIAL PRIMARY KEY,
+    title VARCHAR(255) NOT NULL,
+    status VARCHAR(50) DEFAULT 'draft' CHECK (status IN ('draft', 'open', 'closed')),
+    start_time TIMESTAMP NULL,
+    end_time TIMESTAMP NULL,
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
+
+-- Create Audit Logs table
+CREATE TABLE IF NOT EXISTS audit_logs (
+    id SERIAL PRIMARY KEY,
+    admin_id INTEGER REFERENCES users(id) ON DELETE SET NULL, -- Admin user ID
+    action VARCHAR(255) NOT NULL,
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
+
+-- Insert default election row if not exists
+INSERT INTO election (id, title, status)
+VALUES (1, 'KEC Class CR Election', 'draft')
+ON CONFLICT (id) DO NOTHING;
