@@ -10,7 +10,10 @@ const __dirname = path.dirname(__filename);
 const connectionString = process.env.DATABASE_URL;
 
 export const pool = new pg.Pool(
-    connectionString ? { connectionString } : {
+    connectionString ? {
+        connectionString,
+        ssl: process.env.NODE_ENV === 'production' ? { rejectUnauthorized: false } : false
+    } : {
         host: process.env.PGHOST || 'localhost',
         port: parseInt(process.env.PGPORT || '5432'),
         user: process.env.PGUSER || 'postgres',

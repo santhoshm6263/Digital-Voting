@@ -23,4 +23,4 @@ databases:
   - name: kec-voting-db
     plan: free
     databaseName: votingsystem
-    user: postgres
+    user: votingsystem_user
