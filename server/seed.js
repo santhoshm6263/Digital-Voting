@@ -1,6 +1,7 @@
 import pg from 'pg';
 import dotenv from 'dotenv';
 import * as db from './db.js';
+import { hashPassword, hashAccessCode } from './crypto-helper.js';
 
 dotenv.config();
 
@@ -19,16 +20,18 @@ async function runSeeder() {
     console.log('Starting KEC CR Voting System database seeder...');
     
     try {
-        // 1. Initialize schema
+        // 1. Initialize/Recreate schema
         await db.initializeDatabase();
 
-        // 2. Clear old data to prevent conflicts during test execution
-        console.log('Clearing old transaction data (votes)...');
-        await pool.query('TRUNCATE TABLE votes CASCADE');
-        console.log('Clearing old candidate profiles...');
-        await pool.query('DELETE FROM candidates');
-        console.log('Clearing student voter accounts...');
-        await pool.query("DELETE FROM users WHERE role = 'student'");
+        if (db.useMemoryDb) {
+            console.log('\n💡 INFO: PostgreSQL is offline. The system will run in-memory mode.');
+            console.log('No PostgreSQL seeding is necessary. You can launch the server using "npm run dev" directly!\n');
+            return;
+        }
+
+        // 2. Clear old data (Cascade takes care of references)
+        console.log('Cleaning existing table records...');
+        await pool.query('TRUNCATE TABLE votes, audit_logs, candidates, admins, students CASCADE');
 
         // 3. Seed Candidates
         console.log('Inserting candidate profiles...');
@@ -61,34 +64,42 @@ async function runSeeder() {
             console.log(`- Seeded Candidate: ${cand.name} (${cand.student_id})`);
         }
 
-        // 4. Seed Admin user (if not exists)
-        console.log('Ensuring System Admin account exists...');
-        const adminEmail = 'admin@kec.ac.in';
-        const adminSub = 'mock_sub_admin@kec.ac.in';
-        
-        await pool.query(`
-            INSERT INTO users (google_sub, email, name, role)
-            VALUES ($1, $2, $3, $4)
-            ON CONFLICT (google_sub) DO UPDATE SET role = 'admin'
-        `, [adminSub, adminEmail, 'System Administrator', 'admin']);
-        console.log(`- Verified Admin account: ${adminEmail}`);
+        // 4. Seed default admin user
+        console.log('Seeding system admin account...');
+        const adminUsername = 'admin';
+        const adminPassword = 'adminpassword';
+        const adminPasswordHash = hashPassword(adminPassword);
 
-        // 5. Seed some mock student voters for turnout simulations
-        console.log('Seeding mock student voter accounts...');
-        const mockStudents = [
-            { email: 'student1@kec.ac.in', name: 'Arun Kumar', sub: 'mock_sub_student1@kec.ac.in' },
-            { email: 'student2@kec.ac.in', name: 'Priya Dharshini', sub: 'mock_sub_student2@kec.ac.in' },
-            { email: 'student3@kec.ac.in', name: 'Ganesh P', sub: 'mock_sub_student3@kec.ac.in' },
-            { email: '23f41a0568@kec.ac.in', name: 'Santhosh Kumar M', sub: 'mock_sub_23f41a0568@kec.ac.in' } // Santhosh
+        await pool.query(`
+            INSERT INTO admins (username, password_hash)
+            VALUES ($1, $2)
+        `, [adminUsername, adminPasswordHash]);
+        console.log(`- Seeded Admin: Username "${adminUsername}", Password "${adminPassword}"`);
+
+        // 5. Seed test students (with fixed codes for easy verification testing)
+        console.log('Seeding test students roster...');
+        const testStudents = [
+            {
+                student_id: '23f41a0568',
+                student_name: 'Santhosh Kumar M',
+                college_email: '23f41a0568@kec.ac.in',
+                access_code: 'KEC-7F4K-92XM' // matches prompt example
+            },
+            {
+                student_id: '23f41a0569',
+                student_name: 'Student Two',
+                college_email: '23f41a0569@kec.ac.in',
+                access_code: 'KEC-ABCD-1234'
+            }
         ];
 
-        for (const std of mockStudents) {
+        for (const s of testStudents) {
+            const codeHash = hashAccessCode(s.access_code);
             await pool.query(`
-                INSERT INTO users (google_sub, email, name, role, has_voted)
-                VALUES ($1, $2, $3, 'student', FALSE)
-                ON CONFLICT (google_sub) DO NOTHING
-            `, [std.sub, std.email, std.name]);
-            console.log(`- Seeded Student Account: ${std.email}`);
+                INSERT INTO students (student_id, student_name, college_email, access_code_hash)
+                VALUES ($1, $2, $3, $4)
+            `, [s.student_id, s.student_name, s.college_email, codeHash]);
+            console.log(`- Seeded Student: Email "${s.college_email}", Code "${s.access_code}"`);
         }
 
         // 6. Set Election Status to OPEN
@@ -100,7 +111,7 @@ async function runSeeder() {
         `);
         console.log('Election is now set to OPEN.');
         
-        console.log('Database seeding completed successfully. You are ready to run testing scenarios!');
+        console.log('Database seeding completed successfully.');
     } catch (err) {
         console.error('Error seeding database:', err.message);
     } finally {

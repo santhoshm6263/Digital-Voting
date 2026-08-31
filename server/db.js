@@ -6,11 +6,9 @@ import { fileURLToPath } from 'url';
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
-// PostgreSQL connection config
-// If DATABASE_URL is provided, use it. Otherwise, pg pool defaults to environment variables (PGUSER, PGHOST, etc.)
 const connectionString = process.env.DATABASE_URL;
 
-const pool = new pg.Pool(
+export const pool = new pg.Pool(
     connectionString ? { connectionString } : {
         host: process.env.PGHOST || 'localhost',
         port: parseInt(process.env.PGPORT || '5432'),
@@ -19,6 +17,17 @@ const pool = new pg.Pool(
         database: process.env.PGDATABASE || 'votingsystem'
     }
 );
+
+// Memory DB simulation state (in case PostgreSQL is not running)
+export let useMemoryDb = false;
+export const memoryDb = {
+    students: [],
+    candidates: [],
+    votes: [],
+    election: { id: 1, title: 'KEC Class CR Election 2026', status: 'open', start_time: new Date(), end_time: null },
+    admins: [],
+    audit_logs: []
+};
 
 // Auto-run schema migrations on database connection
 export async function initializeDatabase() {
@@ -36,60 +45,192 @@ export async function initializeDatabase() {
         await pool.query(schemaSql);
         console.log('Database schema verified/initialized successfully.');
     } catch (err) {
-        console.error('Failed to initialize database schema:', err.message);
-        console.error('Please ensure PostgreSQL is running and environment variables are correct.');
+        console.warn('\n⚠️ WARNING: PostgreSQL connection failed (ECONNREFUSED).');
+        console.warn('Falling back to a secure in-memory database simulation for local development.\n');
+        useMemoryDb = true;
+        
+        // Seed default in-memory candidates
+        memoryDb.candidates = [
+            {
+                id: 1,
+                name: 'Santhosh Kumar M',
+                student_id: '23F41A0568',
+                photo_url: 'https://images.unsplash.com/photo-1539571696357-5a69c17a67c6?auto=format&fit=crop&w=300&q=80',
+                manifesto: 'Committed to bridging the gap between students and faculty. Let\'s make KEC Class representative of student needs!'
+            },
+            {
+                id: 2,
+                name: 'Deepika R',
+                student_id: '23F41A0512',
+                photo_url: 'https://images.unsplash.com/photo-1494790108377-be9c29b29330?auto=format&fit=crop&w=300&q=80',
+                manifesto: 'As your representative, I will focus on student welfare and resolving infrastructure grievances efficiently.'
+            },
+            {
+                id: 3,
+                name: 'Vijay S',
+                student_id: '23F41A0589',
+                photo_url: 'https://images.unsplash.com/photo-1507003211169-0a1dd7228f2d?auto=format&fit=crop&w=300&q=80',
+                manifesto: 'Vote for progress, collaboration, and active cultural and department hackathon participation.'
+            }
+        ];
+
+        // Seed default admin in-memory
+        memoryDb.admins = [
+            {
+                id: 1,
+                username: 'admin',
+                // password hash for "adminpassword" using native PBKDF2
+                password_hash: 'deb693b4591e5df49a14fcfd92eb33b2:981d7cddce995b8c016b4b88616e7f5d87579af57e02e1d20bcd53ee637634cbf925f57f5b82ccdb5b7ac2ba245150c14f202eb82b1311f5b6fd02c7181d1b14'
+            }
+        ];
+
+        // Seed default test students in-memory
+        memoryDb.students = [
+            {
+                id: 1,
+                student_id: '23f41a0568',
+                student_name: 'Santhosh Kumar M',
+                college_email: '23f41a0568@kec.ac.in',
+                // hash of access code "KEC-7F4K-92XM"
+                access_code_hash: 'e4b9dbb74f89eb89f860ba0c1ffacfd5a618b403348c8034d66413f68c9ea206',
+                has_voted: false,
+                created_at: new Date()
+            },
+            {
+                id: 2,
+                student_id: '23f41a0569',
+                student_name: 'Student Two',
+                college_email: '23f41a0569@kec.ac.in',
+                // hash of access code "KEC-ABCD-1234"
+                access_code_hash: '84619ed2c7908a2a96e432b339f4fee8297ee5627750f51c378ab468d23e2671',
+                has_voted: false,
+                created_at: new Date()
+            }
+        ];
     }
 }
 
-// User-related DB Operations
-export async function getUserByGoogleSub(googleSub) {
-    const res = await pool.query('SELECT * FROM users WHERE google_sub = $1', [googleSub]);
+// Student Operations
+export async function getStudentByEmail(email) {
+    if (useMemoryDb) {
+        return memoryDb.students.find(s => s.college_email === email) || null;
+    }
+    const res = await pool.query('SELECT * FROM students WHERE college_email = $1', [email]);
     return res.rows[0] || null;
 }
 
-export async function createUser({ google_sub, email, name, role }) {
-    const res = await pool.query(
-        'INSERT INTO users (google_sub, email, name, role) VALUES ($1, $2, $3, $4) RETURNING *',
-        [google_sub, email, name, role || 'student']
-    );
-    return res.rows[0];
+export async function getStudentById(id) {
+    if (useMemoryDb) {
+        return memoryDb.students.find(s => s.id === id) || null;
+    }
+    const res = await pool.query('SELECT * FROM students WHERE id = $1', [id]);
+    return res.rows[0] || null;
+}
+
+// Admin Operations
+export async function getAdminByUsername(username) {
+    if (useMemoryDb) {
+        // Quick fallback check for seeded admin password hash
+        return memoryDb.admins.find(a => a.username === username) || null;
+    }
+    const res = await pool.query('SELECT * FROM admins WHERE username = $1', [username]);
+    return res.rows[0] || null;
+}
+
+export async function getAdminById(id) {
+    if (useMemoryDb) {
+        return memoryDb.admins.find(a => a.id === id) || null;
+    }
+    const res = await pool.query('SELECT * FROM admins WHERE id = $1', [id]);
+    return res.rows[0] || null;
+}
+
+// Roster Management Operations
+export async function getStudentsRoster() {
+    if (useMemoryDb) {
+        return [...memoryDb.students].sort((a, b) => a.student_id.localeCompare(b.student_id));
+    }
+    const res = await pool.query('SELECT id, student_id, student_name, college_email, has_voted, created_at FROM students ORDER BY student_id ASC');
+    return res.rows;
 }
 
 // Candidates operations
 export async function getCandidates() {
+    if (useMemoryDb) {
+        return [...memoryDb.candidates].sort((a, b) => a.name.localeCompare(b.name));
+    }
     const res = await pool.query('SELECT id, name, student_id, photo_url, manifesto FROM candidates ORDER BY name ASC');
     return res.rows;
 }
 
 // Election operations
 export async function getElectionStatus() {
+    if (useMemoryDb) {
+        return memoryDb.election;
+    }
     const res = await pool.query('SELECT id, title, status, start_time, end_time FROM election WHERE id = 1');
     return res.rows[0] || null;
 }
 
-// Secure voting transaction logic
-export async function recordVote(userId, candidateId) {
+// Secure voting transaction logic (Row locking and constraints checking)
+export async function recordVote(studentDbId, candidateId) {
+    if (useMemoryDb) {
+        // Row locking simulation
+        const student = memoryDb.students.find(s => s.id === studentDbId);
+        if (!student) {
+            throw new Error('Voter profile not found.');
+        }
+        if (student.has_voted) {
+            throw new Error('You have already voted.');
+        }
+
+        // Validate election
+        if (memoryDb.election.status !== 'open') {
+            throw new Error('Voting is not allowed: The election is currently closed or in draft.');
+        }
+
+        // Validate candidate
+        const candidate = memoryDb.candidates.find(c => c.id === candidateId);
+        if (!candidate) {
+            throw new Error('The selected candidate does not exist.');
+        }
+
+        // UNIQUE constraint check
+        const alreadyVoted = memoryDb.votes.some(v => v.student_id === student.student_id);
+        if (alreadyVoted) {
+            throw new Error('You have already voted.');
+        }
+
+        // Insert vote
+        memoryDb.votes.push({
+            id: memoryDb.votes.length + 1,
+            student_id: student.student_id,
+            candidate_id: candidateId,
+            created_at: new Date()
+        });
+
+        // Set voted status
+        student.has_voted = true;
+        return { success: true };
+    }
+
     const client = await pool.connect();
     try {
         await client.query('BEGIN');
 
-        // 1. Lock user profile and check has_voted
-        const userRes = await client.query(
-            'SELECT id, role, has_voted FROM users WHERE id = $1 FOR UPDATE',
-            [userId]
+        // 1. Lock student profile and check has_voted
+        const studentRes = await client.query(
+            'SELECT id, student_id, has_voted FROM students WHERE id = $1 FOR UPDATE',
+            [studentDbId]
         );
         
-        if (userRes.rows.length === 0) {
+        if (studentRes.rows.length === 0) {
             throw new Error('Voter profile not found.');
         }
         
-        const voter = userRes.rows[0];
-        if (voter.role !== 'student') {
-            throw new Error('Only student accounts are eligible to vote.');
-        }
-        
-        if (voter.has_voted) {
-            throw new Error('Duplicate vote attempt: You have already cast a vote.');
+        const student = studentRes.rows[0];
+        if (student.has_voted) {
+            throw new Error('You have already voted.');
         }
 
         // 2. Validate election status
@@ -105,16 +246,16 @@ export async function recordVote(userId, candidateId) {
             throw new Error('The selected candidate does not exist.');
         }
 
-        // 4. Record the vote (the UNIQUE constraint on voter_id enforces secondary security)
+        // 4. Record the vote (the UNIQUE constraint on student_id enforces secondary security)
         await client.query(
-            'INSERT INTO votes (voter_id, candidate_id) VALUES ($1, $2)',
-            [userId, candidateId]
+            'INSERT INTO votes (student_id, candidate_id) VALUES ($1, $2)',
+            [student.student_id, candidateId]
         );
 
-        // 5. Update user voted status
+        // 5. Update student voted status
         await client.query(
-            'UPDATE users SET has_voted = TRUE WHERE id = $1',
-            [userId]
+            'UPDATE students SET has_voted = TRUE WHERE id = $1',
+            [student.id]
         );
 
         await client.query('COMMIT');
@@ -129,6 +270,24 @@ export async function recordVote(userId, candidateId) {
 
 // Admin-related Operations
 export async function adminAddCandidate(name, studentId, photoUrl, manifesto, adminId) {
+    if (useMemoryDb) {
+        // Enforce candidate student_id unique
+        const exists = memoryDb.candidates.some(c => c.student_id === studentId);
+        if (exists) {
+            throw new Error(`A candidate with Roll Number "${studentId}" already exists.`);
+        }
+        const newCandidate = {
+            id: memoryDb.candidates.length + 1,
+            name,
+            student_id: studentId,
+            photo_url: photoUrl,
+            manifesto
+        };
+        memoryDb.candidates.push(newCandidate);
+        await addAuditLog('CANDIDATE_ADD', adminId, `Added candidate "${name}" (ID: ${studentId})`);
+        return newCandidate;
+    }
+
     const res = await pool.query(
         'INSERT INTO candidates (name, student_id, photo_url, manifesto) VALUES ($1, $2, $3, $4) RETURNING *',
         [name, studentId, photoUrl, manifesto]
@@ -138,6 +297,22 @@ export async function adminAddCandidate(name, studentId, photoUrl, manifesto, ad
 }
 
 export async function adminEditCandidate(id, name, studentId, photoUrl, manifesto, adminId) {
+    if (useMemoryDb) {
+        // Check uniqueness for other candidates
+        const existsOther = memoryDb.candidates.some(c => c.student_id === studentId && c.id !== id);
+        if (existsOther) {
+            throw new Error(`A candidate with Roll Number "${studentId}" already exists.`);
+        }
+        const candidate = memoryDb.candidates.find(c => c.id === id);
+        if (!candidate) throw new Error('Candidate not found.');
+        candidate.name = name;
+        candidate.student_id = studentId;
+        candidate.photo_url = photoUrl;
+        candidate.manifesto = manifesto;
+        await addAuditLog('CANDIDATE_EDIT', adminId, `Edited candidate "${name}" (ID: ${studentId}, DB-ID: ${id})`);
+        return candidate;
+    }
+
     const res = await pool.query(
         'UPDATE candidates SET name = $1, student_id = $2, photo_url = $3, manifesto = $4 WHERE id = $5 RETURNING *',
         [name, studentId, photoUrl, manifesto, id]
@@ -148,6 +323,15 @@ export async function adminEditCandidate(id, name, studentId, photoUrl, manifest
 }
 
 export async function adminDeleteCandidate(id, adminId) {
+    if (useMemoryDb) {
+        const index = memoryDb.candidates.findIndex(c => c.id === id);
+        if (index === -1) throw new Error('Candidate not found.');
+        const cand = memoryDb.candidates[index];
+        memoryDb.candidates.splice(index, 1);
+        await addAuditLog('CANDIDATE_DELETE', adminId, `Removed candidate "${cand.name}" (ID: ${cand.student_id})`);
+        return { success: true };
+    }
+
     const candidateRes = await pool.query('SELECT name, student_id FROM candidates WHERE id = $1', [id]);
     if (candidateRes.rows.length === 0) throw new Error('Candidate not found.');
     const candidate = candidateRes.rows[0];
@@ -158,6 +342,21 @@ export async function adminDeleteCandidate(id, adminId) {
 }
 
 export async function adminUpdateElection(title, status, startTime, endTime, adminId) {
+    if (useMemoryDb) {
+        const oldStatus = memoryDb.election.status;
+        memoryDb.election.title = title;
+        memoryDb.election.status = status;
+        memoryDb.election.start_time = startTime || memoryDb.election.start_time;
+        memoryDb.election.end_time = endTime || memoryDb.election.end_time;
+        
+        let auditMsg = `Updated election config. Title: "${title}", Status: "${status}"`;
+        if (oldStatus !== status) {
+            auditMsg = `Changed election status from "${oldStatus}" to "${status}" (Title: "${title}")`;
+        }
+        await addAuditLog('ELECTION_UPDATE', adminId, auditMsg);
+        return memoryDb.election;
+    }
+
     const oldElectionRes = await pool.query('SELECT title, status FROM election WHERE id = 1');
     const oldElection = oldElectionRes.rows[0];
 
@@ -176,8 +375,44 @@ export async function adminUpdateElection(title, status, startTime, endTime, adm
 }
 
 export async function adminGetStats() {
-    // 1. Total Eligible Voters (students role)
-    const eligibleRes = await pool.query("SELECT COUNT(*) AS total FROM users WHERE role = 'student'");
+    if (useMemoryDb) {
+        const totalEligible = memoryDb.students.length;
+        const totalVotes = memoryDb.votes.length;
+        
+        const candidatesWithPct = memoryDb.candidates.map(c => {
+            const count = memoryDb.votes.filter(v => v.candidate_id === c.id).length;
+            return {
+                ...c,
+                vote_count: count,
+                percentage: totalVotes > 0 ? parseFloat(((count / totalVotes) * 100).toFixed(2)) : 0
+            };
+        }).sort((a, b) => b.vote_count - a.vote_count || a.name.localeCompare(b.name));
+
+        const turnoutPercentage = totalEligible > 0 ? parseFloat(((totalVotes / totalEligible) * 100).toFixed(2)) : 0;
+
+        let winnerSummary = 'No votes cast yet.';
+        if (totalVotes > 0 && candidatesWithPct.length > 0) {
+            const topVoteCount = candidatesWithPct[0].vote_count;
+            const topCandidates = candidatesWithPct.filter(c => c.vote_count === topVoteCount);
+            if (topCandidates.length === 1) {
+                winnerSummary = `Winner: ${topCandidates[0].name} with ${topVoteCount} votes (${topCandidates[0].percentage}%).`;
+            } else {
+                const tieNames = topCandidates.map(c => c.name).join(', ');
+                winnerSummary = `Tie between candidates: ${tieNames} with ${topVoteCount} votes each.`;
+            }
+        }
+
+        return {
+            totalEligible,
+            totalVotes,
+            turnoutPercentage,
+            candidates: candidatesWithPct,
+            winnerSummary
+        };
+    }
+
+    // 1. Total Eligible Voters (students table)
+    const eligibleRes = await pool.query("SELECT COUNT(*) AS total FROM students");
     const totalEligible = parseInt(eligibleRes.rows[0].total || '0');
 
     // 2. Total Votes
@@ -194,16 +429,13 @@ export async function adminGetStats() {
         ORDER BY vote_count DESC, c.name ASC
     `);
 
-    // Add percentages
     const candidatesWithPct = candidatesRes.rows.map(c => ({
         ...c,
         percentage: totalVotes > 0 ? parseFloat(((c.vote_count / totalVotes) * 100).toFixed(2)) : 0
     }));
 
-    // Turnout percentage
     const turnoutPercentage = totalEligible > 0 ? parseFloat(((totalVotes / totalEligible) * 100).toFixed(2)) : 0;
 
-    // Determine winner/result summary
     let winnerSummary = 'No votes cast yet.';
     if (totalVotes > 0 && candidatesWithPct.length > 0) {
         const topVoteCount = candidatesWithPct[0].vote_count;
@@ -226,10 +458,18 @@ export async function adminGetStats() {
 }
 
 export async function adminGetAuditLogs() {
+    if (useMemoryDb) {
+        return [...memoryDb.audit_logs].sort((a, b) => b.created_at - a.created_at).map(l => ({
+            ...l,
+            performed_by_name: l.admin_username,
+            performed_by_email: ''
+        }));
+    }
+
     const res = await pool.query(`
-        SELECT a.id, a.action, a.created_at, u.name AS performed_by_name, u.email AS performed_by_email
+        SELECT a.id, a.action, a.created_at, u.username AS performed_by_name, '' AS performed_by_email
         FROM audit_logs a
-        LEFT JOIN users u ON a.admin_id = u.id
+        LEFT JOIN admins u ON a.admin_id = u.id
         ORDER BY a.created_at DESC
         LIMIT 200
     `);
@@ -238,6 +478,19 @@ export async function adminGetAuditLogs() {
 
 export async function addAuditLog(action, adminId, details) {
     const actionWithDetails = details ? `${action}: ${details}` : action;
+    if (useMemoryDb) {
+        const admin = memoryDb.admins.find(a => a.id === adminId) || { username: 'System' };
+        const newLog = {
+            id: memoryDb.audit_logs.length + 1,
+            action: actionWithDetails,
+            admin_id: adminId || null,
+            admin_username: admin.username,
+            created_at: new Date()
+        };
+        memoryDb.audit_logs.push(newLog);
+        return newLog;
+    }
+
     const res = await pool.query(
         'INSERT INTO audit_logs (action, admin_id) VALUES ($1, $2) RETURNING *',
         [actionWithDetails, adminId || null]

@@ -1,12 +1,20 @@
 -- PostgreSQL Schema for College Class Representative (CR) Digital Voting System
 
--- Create Users table
-CREATE TABLE IF NOT EXISTS users (
+-- Drop old tables if they exist to clean the environment
+DROP TABLE IF EXISTS audit_logs CASCADE;
+DROP TABLE IF EXISTS votes CASCADE;
+DROP TABLE IF EXISTS candidates CASCADE;
+DROP TABLE IF EXISTS election CASCADE;
+DROP TABLE IF EXISTS admins CASCADE;
+DROP TABLE IF EXISTS students CASCADE;
+
+-- Create Students table
+CREATE TABLE IF NOT EXISTS students (
     id SERIAL PRIMARY KEY,
-    google_sub VARCHAR(255) UNIQUE NOT NULL,
-    email VARCHAR(255) UNIQUE NOT NULL,
-    name VARCHAR(255) NOT NULL,
-    role VARCHAR(50) DEFAULT 'student' CHECK (role IN ('student', 'admin')),
+    student_id VARCHAR(50) UNIQUE NOT NULL,
+    student_name VARCHAR(255) NOT NULL,
+    college_email VARCHAR(255) UNIQUE NOT NULL,
+    access_code_hash VARCHAR(255) NOT NULL,
     has_voted BOOLEAN DEFAULT FALSE,
     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 );
@@ -24,7 +32,7 @@ CREATE TABLE IF NOT EXISTS candidates (
 -- Create Votes table
 CREATE TABLE IF NOT EXISTS votes (
     id SERIAL PRIMARY KEY,
-    voter_id INTEGER REFERENCES users(id) ON DELETE CASCADE UNIQUE NOT NULL, -- UNIQUE constraint enforces one vote per student
+    student_id VARCHAR(50) UNIQUE REFERENCES students(student_id) ON DELETE CASCADE NOT NULL,
     candidate_id INTEGER REFERENCES candidates(id) ON DELETE CASCADE NOT NULL,
     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 );
@@ -39,10 +47,18 @@ CREATE TABLE IF NOT EXISTS election (
     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 );
 
+-- Create Admins table
+CREATE TABLE IF NOT EXISTS admins (
+    id SERIAL PRIMARY KEY,
+    username VARCHAR(100) UNIQUE NOT NULL,
+    password_hash VARCHAR(255) NOT NULL,
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
+
 -- Create Audit Logs table
 CREATE TABLE IF NOT EXISTS audit_logs (
     id SERIAL PRIMARY KEY,
-    admin_id INTEGER REFERENCES users(id) ON DELETE SET NULL, -- Admin user ID
+    admin_id INTEGER REFERENCES admins(id) ON DELETE SET NULL, -- Admin user ID
     action VARCHAR(255) NOT NULL,
     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 );

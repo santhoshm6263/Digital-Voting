@@ -6,8 +6,14 @@ import rateLimit from 'express-rate-limit';
 import dotenv from 'dotenv';
 import path from 'path';
 import { fileURLToPath } from 'url';
-import { OAuth2Client } from 'google-auth-library';
 import * as db from './db.js';
+import { 
+    hashPassword, 
+    verifyPassword, 
+    generateAccessCode, 
+    hashAccessCode, 
+    verifyAccessCode 
+} from './crypto-helper.js';
 
 // Load environment variables
 dotenv.config();
@@ -21,10 +27,7 @@ const PORT = process.env.PORT || 5000;
 // Initialize database schema
 db.initializeDatabase();
 
-// Google OAuth client ID verification
-const googleClient = process.env.GOOGLE_CLIENT_ID ? new OAuth2Client(process.env.GOOGLE_CLIENT_ID) : null;
-
-// CORS setup (mostly for dev server cross-port requests)
+// CORS setup
 app.use(cors({
     origin: process.env.CLIENT_URL || 'http://localhost:5173',
     credentials: true
@@ -53,39 +56,47 @@ const apiLimiter = rateLimit({
 const voteLimiter = rateLimit({
     windowMs: 1 * 60 * 1000, // 1 minute
     max: 5,
-    message: { error: 'Too many voting or login requests. Please wait and try again.' }
+    message: { error: 'Too many voting requests. Please wait and try again.' }
+});
+
+// Login brute-force protection
+const loginLimiter = rateLimit({
+    windowMs: 15 * 60 * 1000, // 15 minutes
+    max: 10, // 10 login requests per 15 minutes
+    message: { error: 'Too many login attempts. Please try again after 15 minutes.' }
 });
 
 app.use('/api/', apiLimiter);
 app.use('/api/vote', voteLimiter);
-app.use('/api/auth/google', voteLimiter);
 
-// Parse admin emails configured in environment variables
-const adminEmails = (process.env.ADMIN_EMAILS || 'admin@kec.ac.in')
-    .split(',')
-    .map(e => e.trim().toLowerCase());
-
-// Middlewares for authorization
+// Auth Middlewares
 async function requireAuth(req, res, next) {
-    if (!req.session || !req.session.userId) {
+    if (!req.session || !req.session.userId || !req.session.role) {
         return res.status(401).json({ error: 'Unauthorized: Session expired or invalid. Please sign in again.' });
     }
     
-    // Fetch fresh user data to verify status
     try {
-        const user = await db.getUserByGoogleSub(`google_${req.session.email}`);
-        if (!user) {
-            // Might be a mock user or deleted
-            const mockUser = await db.getUserByGoogleSub(`mock_sub_${req.session.email}`);
-            if (!mockUser) {
-                return res.status(401).json({ error: 'User profile no longer exists.' });
+        if (req.session.role === 'admin') {
+            const admin = await db.getAdminById(req.session.userId);
+            if (!admin) {
+                req.session = null;
+                return res.status(401).json({ error: 'Administrator profile no longer exists.' });
             }
-            req.user = mockUser;
+            req.user = admin;
+        } else if (req.session.role === 'student') {
+            const student = await db.getStudentById(req.session.userId);
+            if (!student) {
+                req.session = null;
+                return res.status(401).json({ error: 'Student profile no longer exists.' });
+            }
+            req.user = student;
         } else {
-            req.user = user;
+            req.session = null;
+            return res.status(401).json({ error: 'Unauthorized: Invalid role.' });
         }
         next();
     } catch (err) {
+        console.error('Session validation error:', err);
         res.status(500).json({ error: 'Internal Server Error during session validation.' });
     }
 }
@@ -97,164 +108,184 @@ function requireAdmin(req, res, next) {
     next();
 }
 
-// Get configuration (Google Client ID, mock login availability)
-app.get('/api/auth/config', (req, res) => {
-    res.json({
-        googleClientId: process.env.GOOGLE_CLIENT_ID || '',
-        allowMockLogin: process.env.ALLOW_MOCK_LOGIN === 'true'
-    });
-});
-
-// Verify Google Token and create session
-app.post('/api/auth/google', async (req, res) => {
-    const { credential } = req.body;
+// Helper to parse CSV text
+function parseCSV(text) {
+    const lines = text.split(/\r?\n/);
+    const results = [];
+    const headers = [];
     
-    if (!credential) {
-        return res.status(400).json({ error: 'Missing authentication credential token.' });
+    if (lines.length === 0) return [];
+    
+    // Parse header
+    const firstLine = lines[0].split(',');
+    for (let h of firstLine) {
+        headers.push(h.trim().toLowerCase());
     }
-
-    if (!googleClient) {
-        console.error('Google Client ID is not configured on the server.');
-        return res.status(500).json({ error: 'OAuth setup error: Server lacks GOOGLE_CLIENT_ID environment variable.' });
-    }
-
-    try {
-        const ticket = await googleClient.verifyIdToken({
-            idToken: credential,
-            audience: process.env.GOOGLE_CLIENT_ID
-        });
-
-        const payload = ticket.getPayload();
-        const { sub, email, name } = payload;
-
-        if (!email) {
-            return res.status(400).json({ error: 'Failed to retrieve email address from Google Account.' });
-        }
-
-        const isUserAdmin = adminEmails.includes(email.toLowerCase());
-        const isVaildKecEmail = email.toLowerCase().endsWith('@kec.ac.in');
-
-        // Enforce KEC college domain restriction (unless it's a designated Admin email)
-        if (!isVaildKecEmail && !isUserAdmin) {
-            return res.status(403).json({ error: 'Please sign in using your official KEC college account (@kec.ac.in).' });
-        }
-
-        const googleSubKey = `google_${email}`; // Keep user lookup simple and tied to email
-        let user = await db.getUserByGoogleSub(googleSubKey);
+    
+    for (let i = 1; i < lines.length; i++) {
+        const line = lines[i].trim();
+        if (!line) continue;
         
-        const targetRole = isUserAdmin ? 'admin' : 'student';
-
-        if (!user) {
-            user = await db.createUser({
-                google_sub: googleSubKey,
-                email: email.toLowerCase(),
-                name: name || 'KEC Student',
-                role: targetRole
-            });
-        } else if (user.role !== targetRole) {
-            // Update role if configured admin email changed
-            user.role = targetRole;
-            await db.addAuditLog('ROLE_CHANGE', user.id, `User ${user.email} role updated to ${targetRole}`);
+        const values = [];
+        let current = '';
+        let inQuotes = false;
+        
+        for (let j = 0; j < line.length; j++) {
+            const char = line[j];
+            if (char === '"') {
+                inQuotes = !inQuotes;
+            } else if (char === ',' && !inQuotes) {
+                values.push(current.trim());
+                current = '';
+            } else {
+                current += char;
+            }
         }
+        values.push(current.trim());
+        
+        const row = {};
+        headers.forEach((header, index) => {
+            row[header] = values[index] || '';
+        });
+        results.push(row);
+    }
+    return results;
+}
 
-        // Set secure HTTP-only cookies session
-        req.session.userId = user.id;
-        req.session.role = user.role;
-        req.session.email = user.email;
-        req.session.name = user.name;
+// ----------------------------------------------------
+// Authentication Endpoints
+// ----------------------------------------------------
 
+// Student Login
+app.post('/api/auth/student/login', loginLimiter, async (req, res) => {
+    const { email, accessCode } = req.body;
+    
+    if (!email || !accessCode) {
+        return res.status(400).json({ error: 'College Email and Access Code are required.' });
+    }
+    
+    // Normalize email input
+    let normalizedEmail = email.trim().toLowerCase();
+    if (!normalizedEmail.includes('@')) {
+        normalizedEmail = `${normalizedEmail}@kec.ac.in`;
+    }
+    
+    if (!normalizedEmail.endsWith('@kec.ac.in')) {
+        return res.status(400).json({ error: 'Email must end with @kec.ac.in.' });
+    }
+    
+    try {
+        const student = await db.getStudentByEmail(normalizedEmail);
+        if (!student) {
+            return res.status(401).json({ error: 'Invalid email or access code.' });
+        }
+        
+        // Verify access code
+        const isValid = verifyAccessCode(accessCode.trim(), student.access_code_hash);
+        if (!isValid) {
+            return res.status(401).json({ error: 'Invalid email or access code.' });
+        }
+        
+        // Create secure session
+        req.session.userId = student.id;
+        req.session.role = 'student';
+        req.session.email = student.college_email;
+        req.session.name = student.student_name;
+        
         res.json({
-            id: user.id,
-            name: user.name,
-            email: user.email,
-            role: user.role,
-            has_voted: user.has_voted
+            id: student.id,
+            name: student.student_name,
+            email: student.college_email,
+            role: 'student',
+            has_voted: student.has_voted
         });
     } catch (err) {
-        console.error('OAuth token verification failed:', err.message);
-        res.status(401).json({ error: 'Google authentication verification failed. Try logging in again.' });
+        console.error('Student login error:', err);
+        res.status(500).json({ error: 'Server error during authentication.' });
     }
 });
 
-// Mock Login Endpoint for local development (active only when GOOGLE_CLIENT_ID is missing or in dev environment)
-if (process.env.ALLOW_MOCK_LOGIN === 'true') {
-    app.post('/api/auth/mock', async (req, res) => {
-        const { email, name } = req.body;
+// Admin Login
+app.post('/api/auth/admin/login', loginLimiter, async (req, res) => {
+    const { username, password } = req.body;
+    
+    if (!username || !password) {
+        return res.status(400).json({ error: 'Username and password are required.' });
+    }
+    
+    try {
+        const admin = await db.getAdminByUsername(username.trim());
+        if (!admin) {
+            return res.status(401).json({ error: 'Invalid username or password.' });
+        }
         
-        if (!email) {
-            return res.status(400).json({ error: 'Email address is required for mock login.' });
+        const isValid = verifyPassword(password, admin.password_hash);
+        if (!isValid) {
+            return res.status(401).json({ error: 'Invalid username or password.' });
         }
-
-        const trimmedEmail = email.trim().toLowerCase();
-        const isUserAdmin = adminEmails.includes(trimmedEmail);
-        const isVaildKecEmail = trimmedEmail.endsWith('@kec.ac.in');
-
-        if (!isVaildKecEmail && !isUserAdmin) {
-            return res.status(403).json({ error: 'Please sign in using your official KEC college account (@kec.ac.in).' });
-        }
-
-        try {
-            const googleSubKey = `mock_sub_${trimmedEmail}`;
-            let user = await db.getUserByGoogleSub(googleSubKey);
-            const targetRole = isUserAdmin ? 'admin' : 'student';
-
-            if (!user) {
-                user = await db.createUser({
-                    google_sub: googleSubKey,
-                    email: trimmedEmail,
-                    name: name || 'Mock Student',
-                    role: targetRole
-                });
-            }
-
-            req.session.userId = user.id;
-            req.session.role = user.role;
-            req.session.email = user.email;
-            req.session.name = user.name;
-
-            res.json({
-                id: user.id,
-                name: user.name,
-                email: user.email,
-                role: user.role,
-                has_voted: user.has_voted
-            });
-        } catch (err) {
-            res.status(500).json({ error: 'Mock login database error.' });
-        }
-    });
-}
+        
+        // Create admin session
+        req.session.userId = admin.id;
+        req.session.role = 'admin';
+        req.session.email = `${admin.username}@kec.ac.in`;
+        req.session.name = admin.username;
+        
+        res.json({
+            id: admin.id,
+            name: admin.username,
+            email: `${admin.username}@kec.ac.in`,
+            role: 'admin'
+        });
+    } catch (err) {
+        console.error('Admin login error:', err);
+        res.status(500).json({ error: 'Server error during admin authentication.' });
+    }
+});
 
 // Get current session info
 app.get('/api/auth/me', async (req, res) => {
-    if (!req.session || !req.session.userId) {
+    if (!req.session || !req.session.userId || !req.session.role) {
         return res.json({ authenticated: false });
     }
 
     try {
-        const email = req.session.email;
-        // Search by both Google sub variants
-        let user = await db.getUserByGoogleSub(`google_${email}`);
-        if (!user) {
-            user = await db.getUserByGoogleSub(`mock_sub_${email}`);
-        }
-
-        if (!user) {
-            req.session = null;
-            return res.json({ authenticated: false });
-        }
-
-        res.json({
-            authenticated: true,
-            user: {
-                id: user.id,
-                name: user.name,
-                email: user.email,
-                role: user.role,
-                has_voted: user.has_voted
+        if (req.session.role === 'admin') {
+            const admin = await db.getAdminById(req.session.userId);
+            if (!admin) {
+                req.session = null;
+                return res.json({ authenticated: false });
             }
-        });
+            res.json({
+                authenticated: true,
+                user: {
+                    id: admin.id,
+                    name: admin.username,
+                    email: `${admin.username}@kec.ac.in`,
+                    role: 'admin'
+                }
+            });
+        } else if (req.session.role === 'student') {
+            const student = await db.getStudentById(req.session.userId);
+            if (!student) {
+                req.session = null;
+                return res.json({ authenticated: false });
+            }
+            res.json({
+                authenticated: true,
+                user: {
+                    id: student.id,
+                    name: student.student_name,
+                    email: student.college_email,
+                    role: 'student',
+                    has_voted: student.has_voted
+                }
+            });
+        } else {
+            req.session = null;
+            res.json({ authenticated: false });
+        }
     } catch (err) {
+        console.error('Get session info error:', err);
         res.status(500).json({ error: 'Failed to retrieve user profile.' });
     }
 });
@@ -263,6 +294,14 @@ app.get('/api/auth/me', async (req, res) => {
 app.post('/api/auth/logout', (req, res) => {
     req.session = null;
     res.json({ success: true, message: 'Logged out successfully.' });
+});
+
+// Mock config (kept simple to not break any config loading but shows OAuth is disabled)
+app.get('/api/auth/config', (req, res) => {
+    res.json({
+        googleClientId: '',
+        allowMockLogin: false
+    });
 });
 
 // ----------------------------------------------------
@@ -298,6 +337,10 @@ app.get('/api/candidates', requireAuth, async (req, res) => {
 app.post('/api/vote', requireAuth, async (req, res) => {
     const { candidateId } = req.body;
 
+    if (req.session.role !== 'student') {
+        return res.status(403).json({ error: 'Only student accounts are eligible to vote.' });
+    }
+
     if (!candidateId) {
         return res.status(400).json({ error: 'Candidate selection is required.' });
     }
@@ -308,23 +351,18 @@ app.post('/api/vote', requireAuth, async (req, res) => {
             return res.status(400).json({ error: 'Invalid candidate parameter format.' });
         }
 
-        // Call the database transaction
+        // Call the transactional db vote submission
         await db.recordVote(req.user.id, parsedCandidateId);
-        
         res.json({ success: true, message: 'Your vote has been recorded successfully. You cannot vote again.' });
     } catch (err) {
         console.error('Voting transaction failed:', err.message);
-        
-        // Return secure error messages
         const msg = err.message;
-        if (msg.includes('already cast') || msg.includes('Duplicate vote') || msg.includes('unique constraint')) {
-            return res.status(400).json({ error: 'Duplicate vote attempt: You have already cast a vote.' });
+        
+        if (msg.includes('already voted') || msg.includes('Duplicate vote') || msg.includes('unique constraint')) {
+            return res.status(400).json({ error: 'You have already voted.' });
         }
         if (msg.includes('closed') || msg.includes('draft')) {
             return res.status(400).json({ error: 'Voting is not allowed: The election is currently closed or in draft.' });
-        }
-        if (msg.includes('eligible')) {
-            return res.status(403).json({ error: 'Only student accounts are eligible to vote.' });
         }
         
         res.status(500).json({ error: 'An unexpected database error occurred while recording your vote.' });
@@ -335,30 +373,30 @@ app.post('/api/vote', requireAuth, async (req, res) => {
 // Admin Management Endpoints
 // ----------------------------------------------------
 
-// Admin get election stats / totals
+// Fetch live metrics & tallies
 app.get('/api/admin/stats', requireAuth, requireAdmin, async (req, res) => {
     try {
         const stats = await db.adminGetStats();
         res.json(stats);
     } catch (err) {
+        console.error('Stats fetch error:', err);
         res.status(500).json({ error: 'Failed to fetch aggregate election results.' });
     }
 });
 
-// Admin Export CSV
+// Export CSV Results
 app.get('/api/admin/stats/export', requireAuth, requireAdmin, async (req, res) => {
     try {
         const stats = await db.adminGetStats();
         
         let csvContent = `KEC Class CR Election Results\n`;
         csvContent += `Generated At,${new Date().toISOString()}\n`;
-        csvContent += `Total Eligible Voters,${stats.totalEligible}\n`;
+        csvContent += `Total Registered Students,${stats.totalEligible}\n`;
         csvContent += `Total Votes Cast,${stats.totalVotes}\n`;
         csvContent += `Voter Turnout Percentage,${stats.turnoutPercentage}%\n\n`;
         
         csvContent += `Candidate Name,Roll Number,Manifesto,Vote Count,Percentage of Total Votes\n`;
         stats.candidates.forEach(c => {
-            // Escape double quotes in manifesto
             const cleanManifesto = (c.manifesto || '').replace(/"/g, '""');
             csvContent += `"${c.name}","${c.student_id}","${cleanManifesto}",${c.vote_count},${c.percentage}%\n`;
         });
@@ -373,12 +411,12 @@ app.get('/api/admin/stats/export', requireAuth, requireAdmin, async (req, res) =
     }
 });
 
-// Admin candidate creation
+// Create candidate
 app.post('/api/admin/candidates', requireAuth, requireAdmin, async (req, res) => {
     const { name, studentId, photoUrl, manifesto } = req.body;
 
     if (!name || !studentId || !photoUrl || !manifesto) {
-        return res.status(400).json({ error: 'All candidate fields (name, studentId, photoUrl, manifesto) are required.' });
+        return res.status(400).json({ error: 'All candidate fields are required.' });
     }
 
     try {
@@ -398,7 +436,7 @@ app.post('/api/admin/candidates', requireAuth, requireAdmin, async (req, res) =>
     }
 });
 
-// Admin candidate edit
+// Edit candidate
 app.put('/api/admin/candidates/:id', requireAuth, requireAdmin, async (req, res) => {
     const { id } = req.params;
     const { name, studentId, photoUrl, manifesto } = req.body;
@@ -425,7 +463,7 @@ app.put('/api/admin/candidates/:id', requireAuth, requireAdmin, async (req, res)
     }
 });
 
-// Admin candidate delete
+// Delete candidate
 app.delete('/api/admin/candidates/:id', requireAuth, requireAdmin, async (req, res) => {
     const { id } = req.params;
     try {
@@ -436,16 +474,16 @@ app.delete('/api/admin/candidates/:id', requireAuth, requireAdmin, async (req, r
     }
 });
 
-// Admin election settings edit
+// Election Status Edit
 app.post('/api/admin/election/status', requireAuth, requireAdmin, async (req, res) => {
     const { title, status, startTime, endTime } = req.body;
 
     if (!title || !status) {
-        return res.status(400).json({ error: 'Election title and status are required parameters.' });
+        return res.status(400).json({ error: 'Election title and status are required.' });
     }
 
     if (!['draft', 'open', 'closed'].includes(status)) {
-        return res.status(400).json({ error: 'Invalid election status. Allowed: draft, open, closed.' });
+        return res.status(400).json({ error: 'Invalid status. Allowed: draft, open, closed.' });
     }
 
     try {
@@ -462,13 +500,182 @@ app.post('/api/admin/election/status', requireAuth, requireAdmin, async (req, re
     }
 });
 
-// Admin fetch audit logs
+// Fetch Audit Logs
 app.get('/api/admin/audit-logs', requireAuth, requireAdmin, async (req, res) => {
     try {
         const logs = await db.adminGetAuditLogs();
         res.json(logs);
     } catch (err) {
         res.status(500).json({ error: 'Failed to load system audit logs.' });
+    }
+});
+
+// Fetch Student Roster
+app.get('/api/admin/students', requireAuth, requireAdmin, async (req, res) => {
+    try {
+        const roster = await db.getStudentsRoster();
+        res.json(roster);
+    } catch (err) {
+        res.status(500).json({ error: 'Failed to load student roster.' });
+    }
+});
+
+// Import Student Roster CSV
+app.post('/api/admin/students/import', requireAuth, requireAdmin, async (req, res) => {
+    const { csvText } = req.body;
+    
+    if (!csvText) {
+        return res.status(400).json({ error: 'CSV file text is empty or missing.' });
+    }
+
+    let parsedRows;
+    try {
+        parsedRows = parseCSV(csvText);
+    } catch (err) {
+        return res.status(400).json({ error: 'Failed to parse CSV format.' });
+    }
+
+    if (parsedRows.length === 0) {
+        return res.status(400).json({ error: 'No data rows found in the CSV.' });
+    }
+
+    const errors = [];
+    const validated = [];
+    const seenIds = new Set();
+    const seenEmails = new Set();
+
+    for (let i = 0; i < parsedRows.length; i++) {
+        const row = parsedRows[i];
+        const rowNum = i + 2; // header is row 1
+        
+        const studentId = (row.student_id || row['student id'] || '').trim();
+        const studentName = (row.student_name || row['student name'] || row.name || '').trim();
+        const collegeEmail = (row.college_email || row['college email'] || row.email || '').trim();
+        
+        if (!studentId || !studentName || !collegeEmail) {
+            errors.push(`Row ${rowNum}: Missing required fields (student_id, student_name, college_email).`);
+            continue;
+        }
+        
+        const emailLower = collegeEmail.toLowerCase();
+        
+        if (!emailLower.endsWith('@kec.ac.in')) {
+            errors.push(`Row ${rowNum}: Email "${collegeEmail}" must end with @kec.ac.in.`);
+            continue;
+        }
+        
+        if (seenIds.has(studentId)) {
+            errors.push(`Row ${rowNum}: Duplicate student_id "${studentId}" in CSV file.`);
+            continue;
+        }
+        
+        if (seenEmails.has(emailLower)) {
+            errors.push(`Row ${rowNum}: Duplicate email "${collegeEmail}" in CSV file.`);
+            continue;
+        }
+        
+        seenIds.add(studentId);
+        seenEmails.add(emailLower);
+        
+        validated.push({
+            student_id: studentId,
+            student_name: studentName,
+            college_email: emailLower
+        });
+    }
+
+    if (errors.length > 0) {
+        return res.status(400).json({ error: 'CSV Validation Failed', details: errors });
+    }
+
+    const client = await db.pool.connect();
+    try {
+        await client.query('BEGIN');
+        const importedList = [];
+
+        for (const s of validated) {
+            const accessCode = generateAccessCode();
+            const accessCodeHash = hashAccessCode(accessCode);
+
+            try {
+                await client.query(
+                    `INSERT INTO students (student_id, student_name, college_email, access_code_hash)
+                     VALUES ($1, $2, $3, $4)`,
+                    [s.student_id, s.student_name, s.college_email, accessCodeHash]
+                );
+                
+                importedList.push({
+                    student_id: s.student_id,
+                    student_name: s.student_name,
+                    college_email: s.college_email,
+                    access_code: accessCode
+                });
+            } catch (dbErr) {
+                if (dbErr.message.includes('unique constraint') || dbErr.message.includes('duplicate key')) {
+                    throw new Error(`Duplicate entry conflict: Roll ID "${s.student_id}" or Email "${s.college_email}" is already registered in the system database.`);
+                }
+                throw dbErr;
+            }
+        }
+
+        await client.query('COMMIT');
+        await db.addAuditLog('IMPORT_STUDENTS', req.session.userId, `Imported roster of ${importedList.length} students`);
+        
+        res.json({ success: true, count: importedList.length, students: importedList });
+    } catch (err) {
+        await client.query('ROLLBACK');
+        console.error('Import transaction error:', err);
+        res.status(400).json({ error: err.message || 'Database error during CSV upload import transaction.' });
+    } finally {
+        client.release();
+    }
+});
+
+// Regenerate Access Codes for All Students (or all who haven't voted yet)
+app.post('/api/admin/students/generate-codes', requireAuth, requireAdmin, async (req, res) => {
+    const client = await db.pool.connect();
+    try {
+        await client.query('BEGIN');
+        
+        // Fetch all registered students
+        const studentsRes = await client.query('SELECT id, student_id, student_name, college_email, has_voted FROM students');
+        const students = studentsRes.rows;
+        
+        if (students.length === 0) {
+            throw new Error('There are no students in the database roster to generate codes for.');
+        }
+
+        const generatedList = [];
+
+        for (const s of students) {
+            // Generating new codes for all, or we could only do it for those who haven't voted.
+            // Let's generate codes for all students. If they already voted, they won't be allowed to login or vote anyway.
+            const accessCode = generateAccessCode();
+            const accessCodeHash = hashAccessCode(accessCode);
+
+            await client.query(
+                'UPDATE students SET access_code_hash = $1 WHERE id = $2',
+                [accessCodeHash, s.id]
+            );
+
+            generatedList.push({
+                student_id: s.student_id,
+                student_name: s.student_name,
+                college_email: s.college_email,
+                access_code: accessCode
+            });
+        }
+
+        await client.query('COMMIT');
+        await db.addAuditLog('GENERATE_ACCESS_CODES', req.session.userId, `Regenerated access codes for ${generatedList.length} students`);
+
+        res.json({ success: true, count: generatedList.length, students: generatedList });
+    } catch (err) {
+        await client.query('ROLLBACK');
+        console.error('Generate codes error:', err);
+        res.status(400).json({ error: err.message || 'Database error during access code generation.' });
+    } finally {
+        client.release();
     }
 });
 
@@ -485,7 +692,7 @@ if (process.env.NODE_ENV === 'production') {
 } else {
     // Basic root page for development health checks
     app.get('/', (req, res) => {
-        res.send('KEC Class CR Election API running in Development Mode. API is active under /api/*.');
+        res.send('KEC Class CR Election API running in Development Mode.');
     });
 }
 

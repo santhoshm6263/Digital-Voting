@@ -40,9 +40,6 @@ type AppStep =
   | 'election-closed';
 
 export const App: React.FC = () => {
-  // App Config & Auth States
-  const [googleClientId, setGoogleClientId] = useState('');
-  const [allowMockLogin, setAllowMockLogin] = useState(false);
   const [user, setUser] = useState<User | null>(null);
   const [election, setElection] = useState<ElectionConfig | null>(null);
   const [candidates, setCandidates] = useState<Candidate[]>([]);
@@ -59,15 +56,7 @@ export const App: React.FC = () => {
       setAppLoading(true);
       setError(null);
 
-      // 1. Fetch system configs
-      const configRes = await fetch('/api/auth/config');
-      if (configRes.ok) {
-        const configData = await configRes.json();
-        setGoogleClientId(configData.googleClientId);
-        setAllowMockLogin(configData.allowMockLogin);
-      }
-
-      // 2. Fetch session details
+      // Fetch session details
       const sessionRes = await fetch('/api/auth/me');
       if (!sessionRes.ok) throw new Error('Session request failed.');
       const sessionData = await sessionRes.json();
@@ -75,8 +64,6 @@ export const App: React.FC = () => {
       if (sessionData.authenticated) {
         const loggedUser = sessionData.user as User;
         setUser(loggedUser);
-        
-        // 3. Resolve layout stage
         await syncUserNavigation(loggedUser);
       } else {
         setStep('landing');
@@ -132,18 +119,18 @@ export const App: React.FC = () => {
     initializeApp();
   }, []);
 
-  const handleGoogleLoginSuccess = async (credential: string) => {
+  const handleStudentLogin = async (email: string, accessCode: string) => {
     setError(null);
     try {
-      const res = await fetch('/api/auth/google', {
+      const res = await fetch('/api/auth/student/login', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ credential })
+        body: JSON.stringify({ email, accessCode })
       });
 
       const data = await res.json();
       if (!res.ok) {
-        throw new Error(data.error || 'Google auth login failed.');
+        throw new Error(data.error || 'Student login failed.');
       }
 
       setUser(data);
@@ -154,18 +141,18 @@ export const App: React.FC = () => {
     }
   };
 
-  const handleMockLogin = async (email: string, name: string) => {
+  const handleAdminLogin = async (username: string, envPasswordString: string) => {
     setError(null);
     try {
-      const res = await fetch('/api/auth/mock', {
+      const res = await fetch('/api/auth/admin/login', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ email, name })
+        body: JSON.stringify({ username, password: envPasswordString })
       });
 
       const data = await res.json();
       if (!res.ok) {
-        throw new Error(data.error || 'Mock sign in failed.');
+        throw new Error(data.error || 'Admin login failed.');
       }
 
       setUser(data);
@@ -231,7 +218,7 @@ export const App: React.FC = () => {
               <div className="user-name">{user.name}</div>
               <div className="user-email">{user.email}</div>
             </div>
-            {step !== 'admin' && step !== 'landing' && step !== 'loading' && (
+            {step !== 'landing' && step !== 'loading' && (
               <button 
                 onClick={handleLogout} 
                 className="btn btn-secondary" 
@@ -256,10 +243,8 @@ export const App: React.FC = () => {
           <>
             {step === 'landing' && (
               <Landing
-                googleClientId={googleClientId}
-                allowMockLogin={allowMockLogin}
-                onGoogleSuccess={handleGoogleLoginSuccess}
-                onMockLogin={handleMockLogin}
+                onStudentLogin={handleStudentLogin}
+                onAdminLogin={handleAdminLogin}
                 error={error}
                 setError={setError}
               />
@@ -327,9 +312,9 @@ export const App: React.FC = () => {
 
       {/* Footer Branding */}
       <footer className="footer">
-        <p>© 2026 KEC Class CR Voting System. This portal is secure and logs all authentication details.</p>
+        <p>© 2026 KEC Class CR Voting Portal. All actions are securely validated server-side.</p>
         <p style={{ fontSize: '0.75rem', marginTop: '0.25rem', color: 'var(--text-muted)' }}>
-          Powered by Google Identity Service & PostgreSQL. Direct ballot auditing enabled.
+          Powered by PostgreSQL & Secure Access Codes. Secure Ballot Integrity Verification Active.
         </p>
       </footer>
     </div>
