@@ -27,12 +27,15 @@ const __dirname = path.dirname(__filename);
 const app = express();
 const PORT = process.env.PORT || 5000;
 
+// Trust reverse proxy for HTTPS cookie detection on Render/Cloudflare
+app.set('trust proxy', 1);
+
 // Initialize database schema
 db.initializeDatabase();
 
-// CORS setup
+// CORS setup (supports local dev and same-origin production)
 app.use(cors({
-    origin: process.env.CLIENT_URL || 'http://localhost:5173',
+    origin: true,
     credentials: true
 }));
 
@@ -821,20 +824,26 @@ app.delete('/api/admin/students', requireAuth, requireAdmin, async (req, res) =>
 });
 
 // ----------------------------------------------------
-// Static Files serving (Production & Built Frontend)
+// Static Files serving & SPA Routing
 // ----------------------------------------------------
 const distPath = path.join(__dirname, '../dist');
 if (fs.existsSync(distPath)) {
     app.use(express.static(distPath));
+    app.use('/assets', express.static(path.join(distPath, 'assets')));
     
-    // For single page React routing
-    app.get('*', (req, res, next) => {
-        if (req.path.startsWith('/api')) {
-            return next();
-        }
+    // API 404 handler (ensures json response instead of text)
+    app.use('/api', (req, res) => {
+        res.status(404).json({ error: `API route ${req.method} ${req.originalUrl} not found.` });
+    });
+
+    // Single page React routing
+    app.get('*', (req, res) => {
         res.sendFile(path.join(distPath, 'index.html'));
     });
 } else {
+    app.use('/api', (req, res) => {
+        res.status(404).json({ error: `API route ${req.method} ${req.originalUrl} not found.` });
+    });
     app.get('/', (req, res) => {
         res.send('KEC Class CR Election API running in Development Mode.');
     });
