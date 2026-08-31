@@ -2,6 +2,7 @@ import pg from 'pg';
 import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
+import { generateAccessCode, hashAccessCode } from './crypto-helper.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -43,6 +44,14 @@ export async function initializeDatabase() {
 
         // Execute schema
         await pool.query(schemaSql);
+        
+        // Ensure NOTA candidate exists in PostgreSQL
+        await pool.query(`
+            INSERT INTO candidates (name, student_id, photo_url, manifesto)
+            VALUES ('None of the Above (NOTA)', 'NOTA', '', 'Official option to decline voting for any contested candidate.')
+            ON CONFLICT (student_id) DO NOTHING
+        `);
+
         console.log('Database schema verified/initialized successfully.');
     } catch (err) {
         console.warn('\n⚠️ WARNING: PostgreSQL connection failed (ECONNREFUSED).');
@@ -71,6 +80,13 @@ export async function initializeDatabase() {
                 student_id: '23F41A0589',
                 photo_url: 'https://images.unsplash.com/photo-1507003211169-0a1dd7228f2d?auto=format&fit=crop&w=300&q=80',
                 manifesto: 'Vote for progress, collaboration, and active cultural and department hackathon participation.'
+            },
+            {
+                id: 999,
+                name: 'None of the Above (NOTA)',
+                student_id: 'NOTA',
+                photo_url: '',
+                manifesto: 'Official option to decline voting for any contested candidate.'
             }
         ];
 
@@ -81,6 +97,12 @@ export async function initializeDatabase() {
                 username: 'admin',
                 // password hash for "adminpassword" using native PBKDF2
                 password_hash: 'deb693b4591e5df49a14fcfd92eb33b2:981d7cddce995b8c016b4b88616e7f5d87579af57e02e1d20bcd53ee637634cbf925f57f5b82ccdb5b7ac2ba245150c14f202eb82b1311f5b6fd02c7181d1b14'
+            },
+            {
+                id: 2,
+                username: 'santhoshm6263',
+                // password hash for "Santhoshm@6263"
+                password_hash: '7e4ef009f110086d495573567cad72c3:7b2de3e2c5aca49842d130c32dbd27c7ec3a85ab9012ed509f6ac02d26a2b82bd9dfc1f43a126d93056b8e6af38e68163b4e2640cc5ef4b22867cab89e53d6b7'
             }
         ];
 
@@ -166,15 +188,28 @@ export async function getCandidates() {
 // Election operations
 export async function getElectionStatus() {
     if (useMemoryDb) {
+        if (memoryDb.election.status === 'open' && memoryDb.election.end_time && new Date() > new Date(memoryDb.election.end_time)) {
+            memoryDb.election.status = 'closed';
+        }
         return memoryDb.election;
     }
     const res = await pool.query('SELECT id, title, status, start_time, end_time FROM election WHERE id = 1');
-    return res.rows[0] || null;
+    const elec = res.rows[0];
+    if (elec && elec.status === 'open' && elec.end_time && new Date() > new Date(elec.end_time)) {
+        await pool.query("UPDATE election SET status = 'closed' WHERE id = 1");
+        elec.status = 'closed';
+    }
+    return elec || null;
 }
 
 // Secure voting transaction logic (Row locking and constraints checking)
 export async function recordVote(studentDbId, candidateId) {
     if (useMemoryDb) {
+        // Auto-close check
+        if (memoryDb.election.status === 'open' && memoryDb.election.end_time && new Date() > new Date(memoryDb.election.end_time)) {
+            memoryDb.election.status = 'closed';
+        }
+
         // Row locking simulation
         const student = memoryDb.students.find(s => s.id === studentDbId);
         if (!student) {
@@ -189,7 +224,7 @@ export async function recordVote(studentDbId, candidateId) {
             throw new Error('Voting is not allowed: The election is currently closed or in draft.');
         }
 
-        // Validate candidate
+        // Validate candidate (or NOTA)
         const candidate = memoryDb.candidates.find(c => c.id === candidateId);
         if (!candidate) {
             throw new Error('The selected candidate does not exist.');
@@ -233,11 +268,15 @@ export async function recordVote(studentDbId, candidateId) {
             throw new Error('You have already voted.');
         }
 
-        // 2. Validate election status
-        const electionRes = await client.query('SELECT status FROM election WHERE id = 1 FOR SHARE');
+        // 2. Validate election status and deadline
+        const electionRes = await client.query('SELECT status, end_time FROM election WHERE id = 1 FOR SHARE');
         const election = electionRes.rows[0];
         if (!election || election.status !== 'open') {
             throw new Error('Voting is not allowed: The election is currently closed or in draft.');
+        }
+        if (election.end_time && new Date() > new Date(election.end_time)) {
+            await client.query("UPDATE election SET status = 'closed' WHERE id = 1");
+            throw new Error('Voting is not allowed: The election deadline has passed and voting is now closed.');
         }
 
         // 3. Verify candidate exists
@@ -395,7 +434,11 @@ export async function adminGetStats() {
             const topVoteCount = candidatesWithPct[0].vote_count;
             const topCandidates = candidatesWithPct.filter(c => c.vote_count === topVoteCount);
             if (topCandidates.length === 1) {
-                winnerSummary = `Winner: ${topCandidates[0].name} with ${topVoteCount} votes (${topCandidates[0].percentage}%).`;
+                if (topCandidates[0].student_id === 'NOTA') {
+                    winnerSummary = `Majority Vote: None of the Above (NOTA) received ${topVoteCount} votes (${topCandidates[0].percentage}%). Re-nomination suggested.`;
+                } else {
+                    winnerSummary = `Winner: ${topCandidates[0].name} with ${topVoteCount} votes (${topCandidates[0].percentage}%).`;
+                }
             } else {
                 const tieNames = topCandidates.map(c => c.name).join(', ');
                 winnerSummary = `Tie between candidates: ${tieNames} with ${topVoteCount} votes each.`;
@@ -496,6 +539,39 @@ export async function addAuditLog(action, adminId, details) {
         [actionWithDetails, adminId || null]
     );
     return res.rows[0];
+}
+
+// Resend access code for a single student
+export async function adminResendStudentCode(studentDbId, adminId) {
+    const accessCode = generateAccessCode();
+    const accessCodeHash = hashAccessCode(accessCode);
+
+    if (useMemoryDb) {
+        const student = memoryDb.students.find(s => s.id === parseInt(studentDbId));
+        if (!student) throw new Error('Student profile not found in roster.');
+        student.access_code_hash = accessCodeHash;
+        await addAuditLog('RESEND_ACCESS_CODE', adminId, `Regenerated access code for "${student.student_name}" (${student.student_id})`);
+        return {
+            student_id: student.student_id,
+            student_name: student.student_name,
+            college_email: student.college_email,
+            access_code: accessCode
+        };
+    }
+
+    const res = await pool.query(
+        'UPDATE students SET access_code_hash = $1 WHERE id = $2 RETURNING student_id, student_name, college_email',
+        [accessCodeHash, parseInt(studentDbId)]
+    );
+    if (res.rows.length === 0) throw new Error('Student profile not found in database.');
+    const student = res.rows[0];
+    await addAuditLog('RESEND_ACCESS_CODE', adminId, `Regenerated access code for "${student.student_name}" (${student.student_id})`);
+    return {
+        student_id: student.student_id,
+        student_name: student.student_name,
+        college_email: student.college_email,
+        access_code: accessCode
+    };
 }
 
 export default pool;

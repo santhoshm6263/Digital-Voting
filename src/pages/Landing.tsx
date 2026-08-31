@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import Alert from '../components/Alert';
 
 interface LandingProps {
@@ -6,6 +6,8 @@ interface LandingProps {
   onAdminLogin: (username: string, envPasswordString: string) => Promise<void>;
   error: string | null;
   setError: (err: string | null) => void;
+  electionTitle?: string;
+  endTime?: string | null;
 }
 
 type LoginTab = 'student' | 'admin';
@@ -14,10 +16,39 @@ export const Landing: React.FC<LandingProps> = ({
   onStudentLogin,
   onAdminLogin,
   error,
-  setError
+  setError,
+  electionTitle,
+  endTime
 }) => {
   const [activeTab, setActiveTab] = useState<LoginTab>('student');
   
+  // Countdown calculation
+  const [timeLeft, setTimeLeft] = useState<{ hours: number; minutes: number; seconds: number; isExpired: boolean } | null>(null);
+
+  useEffect(() => {
+    if (!endTime) {
+      setTimeLeft(null);
+      return;
+    }
+
+    const calculateTime = () => {
+      const difference = new Date(endTime).getTime() - new Date().getTime();
+      if (difference <= 0) {
+        setTimeLeft({ hours: 0, minutes: 0, seconds: 0, isExpired: true });
+        return;
+      }
+
+      const hours = Math.floor(difference / (1000 * 60 * 60));
+      const minutes = Math.floor((difference / 1000 / 60) % 60);
+      const seconds = Math.floor((difference / 1000) % 60);
+      setTimeLeft({ hours, minutes, seconds, isExpired: false });
+    };
+
+    calculateTime();
+    const interval = setInterval(calculateTime, 1000);
+    return () => clearInterval(interval);
+  }, [endTime]);
+
   // Student Form states
   const [studentEmail, setStudentEmail] = useState('');
   const [accessCode, setAccessCode] = useState('');
@@ -75,10 +106,42 @@ export const Landing: React.FC<LandingProps> = ({
   return (
     <div className="landing-hero fade-in">
       <span className="landing-badge">KEC Academic Portal</span>
-      <h2>KEC Class CR Election</h2>
+      <h2>{electionTitle || 'KEC Class CR Election'}</h2>
       <p style={{ color: 'var(--text-secondary)', fontSize: '1.125rem', marginTop: '0.25rem' }}>
         Digital Voting Portal
       </p>
+
+      {/* Live Countdown Banner on Landing */}
+      {timeLeft && (
+        <div style={{ maxWidth: '450px', margin: '1.5rem auto 0 auto' }}>
+          <div className="countdown-banner">
+            <div className="countdown-title">
+              <span>⏱️ Election Deadline:</span>
+              <span>{timeLeft.isExpired ? 'Voting Closed' : 'Time Left'}</span>
+            </div>
+            {!timeLeft.isExpired ? (
+              <div className="countdown-clock">
+                <div className="countdown-unit">
+                  {String(timeLeft.hours).padStart(2, '0')}
+                  <span>Hrs</span>
+                </div>
+                <span style={{ fontWeight: 'bold', color: 'var(--accent-color)' }}>:</span>
+                <div className="countdown-unit">
+                  {String(timeLeft.minutes).padStart(2, '0')}
+                  <span>Min</span>
+                </div>
+                <span style={{ fontWeight: 'bold', color: 'var(--accent-color)' }}>:</span>
+                <div className="countdown-unit">
+                  {String(timeLeft.seconds).padStart(2, '0')}
+                  <span>Sec</span>
+                </div>
+              </div>
+            ) : (
+              <span style={{ color: 'var(--danger-color)', fontWeight: 700 }}>ELECTION CONCLUDED</span>
+            )}
+          </div>
+        </div>
+      )}
 
       <div className="login-card" style={{ maxWidth: '450px', margin: '2rem auto 0 auto' }}>
         

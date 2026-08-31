@@ -1,4 +1,5 @@
 import express from 'express';
+import crypto from 'crypto';
 import cors from 'cors';
 import morgan from 'morgan';
 import cookieSession from 'cookie-session';
@@ -14,6 +15,7 @@ import {
     hashAccessCode, 
     verifyAccessCode 
 } from './crypto-helper.js';
+import { sendAccessCodeEmail } from './email-helper.js';
 
 // Load environment variables
 dotenv.config();
@@ -353,7 +355,24 @@ app.post('/api/vote', requireAuth, async (req, res) => {
 
         // Call the transactional db vote submission
         await db.recordVote(req.user.id, parsedCandidateId);
-        res.json({ success: true, message: 'Your vote has been recorded successfully. You cannot vote again.' });
+
+        const clientIp = req.headers['x-forwarded-for'] || req.socket.remoteAddress || req.ip || '127.0.0.1';
+        const receiptHash = crypto.createHmac('sha256', process.env.SESSION_SECRET || 'kec-cr-secret')
+            .update(`${req.user.student_id}:${Date.now()}`)
+            .digest('hex').substring(0, 16).toUpperCase();
+
+        await db.addAuditLog('VOTE_CAST', null, `Vote cast by student ${req.user.student_id} from IP ${clientIp}`);
+
+        res.json({ 
+            success: true, 
+            message: 'Your vote has been recorded successfully. You cannot vote again.',
+            receipt: {
+                student_id: req.user.student_id,
+                student_name: req.user.student_name,
+                timestamp: new Date().toISOString(),
+                verification_hash: `KEC-VOTE-${receiptHash}`
+            }
+        });
     } catch (err) {
         console.error('Voting transaction failed:', err.message);
         const msg = err.message;
@@ -588,6 +607,45 @@ app.post('/api/admin/students/import', requireAuth, requireAdmin, async (req, re
         return res.status(400).json({ error: 'CSV Validation Failed', details: errors });
     }
 
+    if (db.useMemoryDb) {
+        try {
+            const importedList = [];
+            for (const s of validated) {
+                const exists = db.memoryDb.students.some(st => st.student_id === s.student_id || st.college_email === s.college_email);
+                if (exists) {
+                    throw new Error(`Duplicate entry conflict: Roll ID "${s.student_id}" or Email "${s.college_email}" is already registered in the system database.`);
+                }
+                const accessCode = generateAccessCode();
+                const accessCodeHash = hashAccessCode(accessCode);
+                
+                const newStudent = {
+                    id: db.memoryDb.students.length + 1,
+                    student_id: s.student_id,
+                    student_name: s.student_name,
+                    college_email: s.college_email,
+                    access_code_hash: accessCodeHash,
+                    has_voted: false,
+                    created_at: new Date()
+                };
+                db.memoryDb.students.push(newStudent);
+                importedList.push({
+                    student_id: s.student_id,
+                    student_name: s.student_name,
+                    college_email: s.college_email,
+                    access_code: accessCode
+                });
+
+                // Asynchronously send access code email in background
+                sendAccessCodeEmail(s.college_email, s.student_name, accessCode);
+            }
+            await db.addAuditLog('IMPORT_STUDENTS', req.session.userId, `Imported roster of ${importedList.length} students`);
+            return res.json({ success: true, count: importedList.length, students: importedList });
+        } catch (err) {
+            console.error('Import simulated error:', err);
+            return res.status(400).json({ error: err.message || 'Database error during CSV upload import.' });
+        }
+    }
+
     const client = await db.pool.connect();
     try {
         await client.query('BEGIN');
@@ -610,6 +668,9 @@ app.post('/api/admin/students/import', requireAuth, requireAdmin, async (req, re
                     college_email: s.college_email,
                     access_code: accessCode
                 });
+
+                // Asynchronously send access code email in background
+                sendAccessCodeEmail(s.college_email, s.student_name, accessCode);
             } catch (dbErr) {
                 if (dbErr.message.includes('unique constraint') || dbErr.message.includes('duplicate key')) {
                     throw new Error(`Duplicate entry conflict: Roll ID "${s.student_id}" or Email "${s.college_email}" is already registered in the system database.`);
@@ -633,6 +694,35 @@ app.post('/api/admin/students/import', requireAuth, requireAdmin, async (req, re
 
 // Regenerate Access Codes for All Students (or all who haven't voted yet)
 app.post('/api/admin/students/generate-codes', requireAuth, requireAdmin, async (req, res) => {
+    if (db.useMemoryDb) {
+        try {
+            if (db.memoryDb.students.length === 0) {
+                throw new Error('There are no students in the database roster to generate codes for.');
+            }
+            const generatedList = [];
+            for (const s of db.memoryDb.students) {
+                const accessCode = generateAccessCode();
+                const accessCodeHash = hashAccessCode(accessCode);
+                s.access_code_hash = accessCodeHash;
+                
+                generatedList.push({
+                    student_id: s.student_id,
+                    student_name: s.student_name,
+                    college_email: s.college_email,
+                    access_code: accessCode
+                });
+
+                // Asynchronously send access code email in background
+                sendAccessCodeEmail(s.college_email, s.student_name, accessCode);
+            }
+            await db.addAuditLog('GENERATE_ACCESS_CODES', req.session.userId, `Regenerated access codes for ${generatedList.length} students`);
+            return res.json({ success: true, count: generatedList.length, students: generatedList });
+        } catch (err) {
+            console.error('Generate codes simulated error:', err);
+            return res.status(400).json({ error: err.message || 'Database error during access code generation.' });
+        }
+    }
+
     const client = await db.pool.connect();
     try {
         await client.query('BEGIN');
@@ -664,6 +754,9 @@ app.post('/api/admin/students/generate-codes', requireAuth, requireAdmin, async 
                 college_email: s.college_email,
                 access_code: accessCode
             });
+
+            // Asynchronously send access code email in background
+            sendAccessCodeEmail(s.college_email, s.student_name, accessCode);
         }
 
         await client.query('COMMIT');
@@ -674,6 +767,53 @@ app.post('/api/admin/students/generate-codes', requireAuth, requireAdmin, async 
         await client.query('ROLLBACK');
         console.error('Generate codes error:', err);
         res.status(400).json({ error: err.message || 'Database error during access code generation.' });
+    } finally {
+        client.release();
+    }
+});
+
+// Resend access code to a single student
+app.post('/api/admin/students/:id/resend-code', requireAuth, requireAdmin, async (req, res) => {
+    const { id } = req.params;
+    try {
+        const studentData = await db.adminResendStudentCode(id, req.session.userId);
+        // Send email asynchronously in background
+        sendAccessCodeEmail(studentData.college_email, studentData.student_name, studentData.access_code);
+        res.json({ success: true, student: studentData });
+    } catch (err) {
+        console.error('Resend single student code error:', err);
+        res.status(400).json({ error: err.message || 'Failed to resend access code.' });
+    }
+});
+
+// Clear Student Roster (Delete All Students and Votes)
+app.delete('/api/admin/students', requireAuth, requireAdmin, async (req, res) => {
+    if (db.useMemoryDb) {
+        try {
+            db.memoryDb.students = [];
+            db.memoryDb.votes = [];
+            await db.addAuditLog('CLEAR_ROSTER', req.session.userId, 'Cleared all student records and cast votes');
+            return res.json({ success: true, message: 'All student records and cast votes cleared successfully.' });
+        } catch (err) {
+            console.error('Clear roster simulated error:', err);
+            return res.status(500).json({ error: 'Failed to clear roster in simulated memory DB.' });
+        }
+    }
+
+    const client = await db.pool.connect();
+    try {
+        await client.query('BEGIN');
+        // Cascade delete is active, but explicitly clearing votes first is safe
+        await client.query('DELETE FROM votes');
+        await client.query('DELETE FROM students');
+        
+        await client.query('COMMIT');
+        await db.addAuditLog('CLEAR_ROSTER', req.session.userId, 'Cleared all student records and cast votes');
+        res.json({ success: true, message: 'All student records and cast votes cleared successfully.' });
+    } catch (err) {
+        await client.query('ROLLBACK');
+        console.error('Clear roster transaction error:', err);
+        res.status(500).json({ error: 'Database error occurred while clearing the student roster.' });
     } finally {
         client.release();
     }

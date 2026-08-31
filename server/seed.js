@@ -76,6 +76,18 @@ async function runSeeder() {
         `, [adminUsername, adminPasswordHash]);
         console.log(`- Seeded Admin: Username "${adminUsername}", Password "${adminPassword}"`);
 
+        // Seed custom admin user
+        const customUsername = 'santhoshm6263';
+        const customPassword = 'Santhoshm@6263';
+        const customPasswordHash = hashPassword(customPassword);
+
+        await pool.query(`
+            INSERT INTO admins (username, password_hash)
+            VALUES ($1, $2)
+            ON CONFLICT (username) DO UPDATE SET password_hash = $2
+        `, [customUsername, customPasswordHash]);
+        console.log(`- Seeded Custom Admin: Username "${customUsername}", Password "${customPassword}"`);
+
         // 5. Seed test students (with fixed codes for easy verification testing)
         console.log('Seeding test students roster...');
         const testStudents = [

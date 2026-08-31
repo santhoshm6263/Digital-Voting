@@ -27,6 +27,15 @@ interface ElectionConfig {
   id: number;
   title: string;
   status: 'draft' | 'open' | 'closed';
+  start_time?: string;
+  end_time?: string;
+}
+
+interface ReceiptData {
+  student_id: string;
+  student_name: string;
+  timestamp: string;
+  verification_hash: string;
 }
 
 type AppStep =
@@ -44,6 +53,7 @@ export const App: React.FC = () => {
   const [election, setElection] = useState<ElectionConfig | null>(null);
   const [candidates, setCandidates] = useState<Candidate[]>([]);
   const [selectedCandidate, setSelectedCandidate] = useState<Candidate | null>(null);
+  const [receiptData, setReceiptData] = useState<ReceiptData | null>(null);
   
   const [step, setStep] = useState<AppStep>('loading');
   const [appLoading, setAppLoading] = useState(true);
@@ -55,6 +65,17 @@ export const App: React.FC = () => {
     try {
       setAppLoading(true);
       setError(null);
+
+      // Pre-fetch Election Info for landing countdown
+      try {
+        const elecRes = await fetch('/api/election');
+        if (elecRes.ok) {
+          const elecData = await elecRes.json() as ElectionConfig;
+          setElection(elecData);
+        }
+      } catch (e) {
+        // Ignored if unauthenticated
+      }
 
       // Fetch session details
       const sessionRes = await fetch('/api/auth/me');
@@ -173,6 +194,7 @@ export const App: React.FC = () => {
     setElection(null);
     setCandidates([]);
     setSelectedCandidate(null);
+    setReceiptData(null);
     setError(null);
     setStep('landing');
   };
@@ -190,6 +212,10 @@ export const App: React.FC = () => {
       const data = await res.json();
       if (!res.ok) {
         throw new Error(data.error || 'Failed to submit vote.');
+      }
+
+      if (data.receipt) {
+        setReceiptData(data.receipt);
       }
 
       // Permanent vote lock update
@@ -247,12 +273,15 @@ export const App: React.FC = () => {
                 onAdminLogin={handleAdminLogin}
                 error={error}
                 setError={setError}
+                electionTitle={election?.title}
+                endTime={election?.end_time}
               />
             )}
 
             {step === 'candidates' && (
               <Candidates
                 electionTitle={election?.title || 'KEC Class CR Election'}
+                endTime={election?.end_time}
                 candidates={candidates}
                 selectedCandidate={selectedCandidate}
                 onSelectCandidate={setSelectedCandidate}
@@ -272,7 +301,13 @@ export const App: React.FC = () => {
               />
             )}
 
-            {step === 'success' && <Success onLogout={handleLogout} />}
+            {step === 'success' && (
+              <Success 
+                onLogout={handleLogout} 
+                receipt={receiptData}
+                electionTitle={election?.title}
+              />
+            )}
 
             {step === 'already-voted' && <AlreadyVoted onLogout={handleLogout} />}
 

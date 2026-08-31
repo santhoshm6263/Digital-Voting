@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 
 interface Candidate {
   id: number;
@@ -10,6 +10,7 @@ interface Candidate {
 
 interface CandidatesProps {
   electionTitle: string;
+  endTime?: string | null;
   candidates: Candidate[];
   selectedCandidate: Candidate | null;
   onSelectCandidate: (candidate: Candidate) => void;
@@ -20,6 +21,7 @@ interface CandidatesProps {
 
 export const Candidates: React.FC<CandidatesProps> = ({
   electionTitle,
+  endTime,
   candidates,
   selectedCandidate,
   onSelectCandidate,
@@ -27,6 +29,33 @@ export const Candidates: React.FC<CandidatesProps> = ({
   onLogout,
   isLoading
 }) => {
+  // Countdown calculation
+  const [timeLeft, setTimeLeft] = useState<{ hours: number; minutes: number; seconds: number; isExpired: boolean } | null>(null);
+
+  useEffect(() => {
+    if (!endTime) {
+      setTimeLeft(null);
+      return;
+    }
+
+    const calculateTime = () => {
+      const difference = new Date(endTime).getTime() - new Date().getTime();
+      if (difference <= 0) {
+        setTimeLeft({ hours: 0, minutes: 0, seconds: 0, isExpired: true });
+        return;
+      }
+
+      const hours = Math.floor(difference / (1000 * 60 * 60));
+      const minutes = Math.floor((difference / 1000 / 60) % 60);
+      const seconds = Math.floor((difference / 1000) % 60);
+      setTimeLeft({ hours, minutes, seconds, isExpired: false });
+    };
+
+    calculateTime();
+    const interval = setInterval(calculateTime, 1000);
+    return () => clearInterval(interval);
+  }, [endTime]);
+
   if (isLoading) {
     return (
       <div style={{ textAlign: 'center', padding: '4rem 0' }} className="fade-in">
@@ -47,6 +76,36 @@ export const Candidates: React.FC<CandidatesProps> = ({
         </div>
       </div>
 
+      {/* Live Countdown Banner */}
+      {timeLeft && (
+        <div className="countdown-banner">
+          <div className="countdown-title">
+            <span>⏱️ Voting Deadline:</span>
+            <span>{timeLeft.isExpired ? 'Voting has concluded' : 'Time Remaining to Vote'}</span>
+          </div>
+          {!timeLeft.isExpired ? (
+            <div className="countdown-clock">
+              <div className="countdown-unit">
+                {String(timeLeft.hours).padStart(2, '0')}
+                <span>Hrs</span>
+              </div>
+              <span style={{ fontWeight: 'bold', color: 'var(--accent-color)' }}>:</span>
+              <div className="countdown-unit">
+                {String(timeLeft.minutes).padStart(2, '0')}
+                <span>Min</span>
+              </div>
+              <span style={{ fontWeight: 'bold', color: 'var(--accent-color)' }}>:</span>
+              <div className="countdown-unit">
+                {String(timeLeft.seconds).padStart(2, '0')}
+                <span>Sec</span>
+              </div>
+            </div>
+          ) : (
+            <span style={{ color: 'var(--danger-color)', fontWeight: 700 }}>CLOSED</span>
+          )}
+        </div>
+      )}
+
       {candidates.length === 0 ? (
         <div style={{ textAlign: 'center', padding: '3rem', backgroundColor: 'var(--card-bg)', border: '1px solid var(--border-color)', borderRadius: 'var(--border-radius-lg)', boxShadow: 'var(--shadow-sm)' }}>
           <h3>No Candidates Registered</h3>
@@ -60,10 +119,12 @@ export const Candidates: React.FC<CandidatesProps> = ({
           <div className="candidate-grid">
             {candidates.map((candidate) => {
               const isSelected = selectedCandidate?.id === candidate.id;
+              const isNota = candidate.student_id === 'NOTA' || candidate.name.includes('NOTA');
+
               return (
                 <div
                   key={candidate.id}
-                  className={`candidate-card ${isSelected ? 'selected' : ''}`}
+                  className={`candidate-card ${isSelected ? 'selected' : ''} ${isNota ? 'nota-card' : ''}`}
                   onClick={() => onSelectCandidate(candidate)}
                 >
                   <div className="candidate-photo-wrapper">
@@ -73,22 +134,25 @@ export const Candidates: React.FC<CandidatesProps> = ({
                         alt={candidate.name}
                         className="candidate-photo"
                         onError={(e) => {
-                          // Fallback placeholder image
                           (e.target as HTMLImageElement).src = 'https://images.unsplash.com/photo-1535713875002-d1d0cf377fde?auto=format&fit=crop&w=300&q=80';
                         }}
                       />
                     ) : (
-                      <span style={{ fontSize: '3rem' }}>👤</span>
+                      <span style={{ fontSize: '2.5rem' }}>{isNota ? '🚫' : '👤'}</span>
                     )}
                   </div>
                   <div className="candidate-details">
-                    <h3 className="candidate-name">{candidate.name}</h3>
-                    <span className="candidate-roll">Roll No: {candidate.student_id}</span>
+                    <h3 className="candidate-name" style={{ color: isNota ? '#475569' : undefined }}>
+                      {candidate.name}
+                    </h3>
+                    <span className="candidate-roll" style={{ backgroundColor: isNota ? '#e2e8f0' : undefined }}>
+                      {isNota ? 'Official Option' : `Roll No: ${candidate.student_id}`}
+                    </span>
                     <p className="candidate-manifesto">{candidate.manifesto}</p>
                     
                     <div className="card-radio-selector">
                       <div className="radio-circle"></div>
-                      <span>{isSelected ? 'Selected' : 'Select Candidate'}</span>
+                      <span>{isSelected ? 'Selected' : isNota ? 'Choose NOTA' : 'Select Candidate'}</span>
                     </div>
                   </div>
                 </div>
@@ -103,10 +167,10 @@ export const Candidates: React.FC<CandidatesProps> = ({
             <button
               onClick={onContinue}
               className="btn btn-primary"
-              disabled={!selectedCandidate}
+              disabled={!selectedCandidate || Boolean(timeLeft?.isExpired)}
               style={{ minWidth: '180px' }}
             >
-              Continue to Verify
+              {timeLeft?.isExpired ? 'Voting Closed' : 'Continue to Verify'}
             </button>
           </div>
         </>

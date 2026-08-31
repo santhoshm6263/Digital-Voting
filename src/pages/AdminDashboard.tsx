@@ -87,6 +87,12 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onLogout }) => {
   // Form states - Election
   const [elecTitle, setElecTitle] = useState('');
   const [elecStatus, setElecStatus] = useState<'draft' | 'open' | 'closed'>('draft');
+  const [elecEndTime, setElecEndTime] = useState('');
+
+  // Modals for slips, certificates, and single code
+  const [isSlipsModalOpen, setIsSlipsModalOpen] = useState(false);
+  const [isCertificateModalOpen, setIsCertificateModalOpen] = useState(false);
+  const [singleStudentCodeModal, setSingleStudentCodeModal] = useState<GeneratedCode | null>(null);
 
   // Search filter - Roster
   const [rosterSearch, setRosterSearch] = useState('');
@@ -101,6 +107,13 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onLogout }) => {
       setElection(elecData);
       setElecTitle(elecData.title);
       setElecStatus(elecData.status);
+      if (elecData.end_time) {
+        const d = new Date(elecData.end_time);
+        const localIso = new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
+        setElecEndTime(localIso);
+      } else {
+        setElecEndTime('');
+      }
 
       // 2. Fetch Stats
       const statsRes = await fetch('/api/admin/stats');
@@ -220,7 +233,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onLogout }) => {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           title: elecTitle,
-          status: elecStatus
+          status: elecStatus,
+          endTime: elecEndTime ? new Date(elecEndTime).toISOString() : null
         })
       });
 
@@ -228,6 +242,19 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onLogout }) => {
       if (!res.ok) throw new Error(data.error || 'Failed to update election.');
 
       setAlertMsg({ type: 'success', text: 'Election configuration updated successfully.' });
+      loadDashboardData();
+    } catch (err: any) {
+      setAlertMsg({ type: 'error', text: err.message });
+    }
+  };
+
+  const handleResendSingleCode = async (id: number, name: string) => {
+    try {
+      const res = await fetch(`/api/admin/students/${id}/resend-code`, { method: 'POST' });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Failed to resend code.');
+      setSingleStudentCodeModal(data.student);
+      setAlertMsg({ type: 'success', text: `Access code regenerated & email dispatched for "${name}".` });
       loadDashboardData();
     } catch (err: any) {
       setAlertMsg({ type: 'error', text: err.message });
@@ -307,6 +334,34 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onLogout }) => {
         text: `Successfully generated new access codes for ${data.count} students!`
       });
       setIsCodesModalOpen(true);
+    } catch (err: any) {
+      setAlertMsg({ type: 'error', text: err.message });
+    } finally {
+      setRosterLoading(false);
+    }
+  };
+
+  const handleClearRoster = async () => {
+    if (!window.confirm('WARNING: This will permanently delete ALL students and ALL votes cast in this election. This action cannot be undone! Do you want to proceed?')) {
+      return;
+    }
+
+    setRosterLoading(true);
+    setAlertMsg(null);
+    try {
+      const res = await fetch('/api/admin/students', {
+        method: 'DELETE'
+      });
+
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Failed to clear student roster.');
+
+      setRecentGeneratedCodes([]);
+      setAlertMsg({
+        type: 'success',
+        text: 'All student roster records and votes have been successfully cleared!'
+      });
+      loadDashboardData();
     } catch (err: any) {
       setAlertMsg({ type: 'error', text: err.message });
     } finally {
@@ -495,73 +550,148 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onLogout }) => {
 
       {/* Main Admin Section Views */}
       {activeSection === 'stats' && (
-        <div className="admin-grid">
-          {/* Election Setup Form */}
-          <div className="admin-card">
-            <div className="admin-card-header">
-              <h3>Election Status Settings</h3>
+        <>
+          {/* Action button header */}
+          <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '0.75rem', marginBottom: '1.5rem' }}>
+            <button 
+              onClick={() => setIsCertificateModalOpen(true)} 
+              className="btn btn-secondary"
+              style={{ padding: '0.5rem 1rem', fontSize: '0.875rem' }}
+            >
+              📜 Official Results Certificate
+            </button>
+            <button 
+              onClick={handleExportCSV} 
+              className="btn btn-secondary"
+              style={{ padding: '0.5rem 1rem', fontSize: '0.875rem' }}
+            >
+              📥 Export Results CSV
+            </button>
+          </div>
+
+          {/* Stats Strip with Circular Turnout Meter */}
+          <div className="stats-strip" style={{ gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))' }}>
+            <div className="stat-tile">
+              <div className="stat-number">{stats?.totalEligible ?? 0}</div>
+              <div className="stat-label">Eligible Students</div>
             </div>
-            <form onSubmit={handleElectionSubmit}>
-              <div className="form-group">
-                <label>Election System Title</label>
-                <input
-                  type="text"
-                  className="form-control"
-                  value={elecTitle}
-                  onChange={(e) => setElecTitle(e.target.value)}
-                  required
+            <div className="stat-tile">
+              <div className="stat-number">{stats?.totalVotes ?? 0}</div>
+              <div className="stat-label">Votes Cast</div>
+            </div>
+            <div className="stat-tile" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-around' }}>
+              <div>
+                <div className="stat-number">{stats?.turnoutPercentage ?? 0}%</div>
+                <div className="stat-label">Turnout Rate</div>
+              </div>
+              {/* SVG Progress Ring */}
+              <svg width="64" height="64" viewBox="0 0 64 64" style={{ transform: 'rotate(-90deg)' }}>
+                <circle cx="32" cy="32" r="26" fill="none" stroke="#e2e8f0" strokeWidth="6" />
+                <circle 
+                  cx="32" 
+                  cy="32" 
+                  r="26" 
+                  fill="none" 
+                  stroke="var(--accent-color)" 
+                  strokeWidth="6"
+                  strokeDasharray={163.3}
+                  strokeDashoffset={163.3 - (163.3 * (stats?.turnoutPercentage || 0)) / 100}
+                  strokeLinecap="round"
+                  style={{ transition: 'stroke-dashoffset 0.8s ease' }}
                 />
-              </div>
-
-              <div className="form-group" style={{ marginTop: '1rem' }}>
-                <label>Active Status</label>
-                <select
-                  className="form-control"
-                  style={{ appearance: 'auto' }}
-                  value={elecStatus}
-                  onChange={(e) => setElecStatus(e.target.value as any)}
-                >
-                  <option value="draft">Draft (Candidates hidden from students)</option>
-                  <option value="open">Open (Voting active)</option>
-                  <option value="closed">Closed (Voting suspended, stats frozen)</option>
-                </select>
-              </div>
-
-              <button type="submit" className="btn btn-primary" style={{ width: '100%', marginTop: '1.5rem' }}>
-                Save Election Config
-              </button>
-            </form>
-          </div>
-
-          {/* Live tallies results */}
-          <div className="admin-card">
-            <div className="admin-card-header">
-              <h3>Live Tally Results</h3>
-            </div>
-            <div className="results-list">
-              {stats?.candidates.length === 0 ? (
-                <p style={{ color: 'var(--text-muted)', fontSize: '0.875rem' }}>No candidates to tally.</p>
-              ) : (
-                stats?.candidates.map(cand => (
-                  <div key={cand.id} className="result-row">
-                    <div className="result-row-header">
-                      <span>{cand.name}</span>
-                      <span>
-                        <strong>{cand.vote_count || 0}</strong> ({cand.percentage || 0}%)
-                      </span>
-                    </div>
-                    <div className="result-bar-bg">
-                      <div 
-                        className="result-bar-fill" 
-                        style={{ width: `${cand.percentage || 0}%` }}
-                      ></div>
-                    </div>
-                  </div>
-                ))
-              )}
+              </svg>
             </div>
           </div>
-        </div>
+
+          <div className="admin-grid">
+            {/* Election Setup Form */}
+            <div className="admin-card">
+              <div className="admin-card-header">
+                <h3>Election Status & Schedule</h3>
+              </div>
+              <form onSubmit={handleElectionSubmit}>
+                <div className="form-group">
+                  <label>Election System Title</label>
+                  <input
+                    type="text"
+                    className="form-control"
+                    value={elecTitle}
+                    onChange={(e) => setElecTitle(e.target.value)}
+                    required
+                  />
+                </div>
+
+                <div className="form-group" style={{ marginTop: '1rem' }}>
+                  <label>Active Status</label>
+                  <select
+                    className="form-control"
+                    style={{ appearance: 'auto' }}
+                    value={elecStatus}
+                    onChange={(e) => setElecStatus(e.target.value as any)}
+                  >
+                    <option value="draft">Draft (Candidates hidden from students)</option>
+                    <option value="open">Open (Voting active)</option>
+                    <option value="closed">Closed (Voting suspended, stats frozen)</option>
+                  </select>
+                </div>
+
+                <div className="form-group" style={{ marginTop: '1rem' }}>
+                  <label>Voting Deadline (Auto-Close Time)</label>
+                  <input
+                    type="datetime-local"
+                    className="form-control"
+                    value={elecEndTime}
+                    onChange={(e) => setElecEndTime(e.target.value)}
+                  />
+                  <small style={{ color: 'var(--text-secondary)', display: 'block', marginTop: '0.25rem' }}>
+                    Optional. The system will automatically stop accepting votes when this deadline is reached.
+                  </small>
+                </div>
+
+                <button type="submit" className="btn btn-primary" style={{ width: '100%', marginTop: '1.5rem' }}>
+                  Save Election Config
+                </button>
+              </form>
+            </div>
+
+            {/* Live tallies results */}
+            <div className="admin-card">
+              <div className="admin-card-header">
+                <h3>Live Tally Results</h3>
+              </div>
+              <div className="results-list">
+                {stats?.candidates.length === 0 ? (
+                  <p style={{ color: 'var(--text-muted)', fontSize: '0.875rem' }}>No candidates to tally.</p>
+                ) : (
+                  stats?.candidates.map(cand => {
+                    const isNota = cand.student_id === 'NOTA' || cand.name.includes('NOTA');
+                    return (
+                      <div key={cand.id} className="result-row">
+                        <div className="result-row-header">
+                          <span style={{ fontWeight: 700, color: isNota ? '#64748b' : 'var(--text-primary)' }}>
+                            {isNota ? '🚫 ' : ''}{cand.name}
+                          </span>
+                          <span>
+                            <strong>{cand.vote_count || 0}</strong> ({cand.percentage || 0}%)
+                          </span>
+                        </div>
+                        <div className="result-bar-bg">
+                          <div 
+                            className="result-bar-fill" 
+                            style={{ 
+                              width: `${cand.percentage || 0}%`,
+                              backgroundColor: isNota ? '#94a3b8' : undefined
+                            }}
+                          ></div>
+                        </div>
+                      </div>
+                    );
+                  })
+                )}
+              </div>
+            </div>
+          </div>
+        </>
       )}
 
       {activeSection === 'candidates' && (
@@ -622,6 +752,24 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onLogout }) => {
             </div>
             
             <div style={{ display: 'flex', gap: '0.75rem', alignItems: 'center' }}>
+              <button 
+                onClick={handleClearRoster} 
+                className="btn btn-danger" 
+                disabled={rosterLoading || students.length === 0}
+                style={{ padding: '0.5rem 1rem', fontSize: '0.875rem' }}
+              >
+                🗑️ Clear Roster
+              </button>
+
+              <button 
+                onClick={() => setIsSlipsModalOpen(true)} 
+                className="btn btn-secondary" 
+                disabled={students.length === 0}
+                style={{ padding: '0.5rem 1rem', fontSize: '0.875rem' }}
+              >
+                🖨️ Print Voter Slips
+              </button>
+
               <button 
                 onClick={handleGenerateAllCodes} 
                 className="btn btn-secondary" 
@@ -696,6 +844,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onLogout }) => {
                     <th>College Email</th>
                     <th>Status</th>
                     <th>Created At</th>
+                    <th style={{ textAlign: 'right' }}>Actions</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -714,6 +863,16 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onLogout }) => {
                       </td>
                       <td style={{ color: 'var(--text-secondary)', fontSize: '0.8125rem' }}>
                         {new Date(student.created_at).toLocaleDateString()}
+                      </td>
+                      <td style={{ textAlign: 'right' }}>
+                        <button
+                          onClick={() => handleResendSingleCode(student.id, student.student_name)}
+                          className="btn btn-secondary"
+                          style={{ padding: '0.25rem 0.5rem', fontSize: '0.75rem' }}
+                          title="Generate a new access code and email it to student"
+                        >
+                          ✉️ Resend Code
+                        </button>
                       </td>
                     </tr>
                   ))}
@@ -888,6 +1047,174 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onLogout }) => {
                 ))}
               </tbody>
             </table>
+          </div>
+        </div>
+      </Modal>
+      {/* Single Student Access Code Popup Modal */}
+      {singleStudentCodeModal && (
+        <Modal
+          isOpen={Boolean(singleStudentCodeModal)}
+          title="Student Access Code Regenerated"
+          onClose={() => setSingleStudentCodeModal(null)}
+        >
+          <div style={{ textAlign: 'center', padding: '1rem 0' }}>
+            <span style={{ fontSize: '3rem' }}>✉️</span>
+            <h3 style={{ marginTop: '0.5rem' }}>{singleStudentCodeModal.student_name}</h3>
+            <p style={{ color: 'var(--text-secondary)', fontSize: '0.875rem' }}>
+              Roll ID: <strong>{singleStudentCodeModal.student_id}</strong> | Email: {singleStudentCodeModal.college_email}
+            </p>
+
+            <div style={{ background: '#f8fafc', border: '1px solid #cbd5e1', borderRadius: '8px', padding: '1rem', margin: '1.5rem 0' }}>
+              <span style={{ fontSize: '0.75rem', fontWeight: 600, color: '#64748b', display: 'block', marginBottom: '4px' }}>
+                NEW ACCESS CODE
+              </span>
+              <code style={{ fontSize: '1.5rem', fontWeight: 800, color: 'var(--accent-color)', letterSpacing: '2px' }}>
+                {singleStudentCodeModal.access_code}
+              </code>
+            </div>
+
+            <p style={{ fontSize: '0.8125rem', color: '#059669', fontWeight: 600 }}>
+              ✓ An automated email with this code has been queued for delivery to {singleStudentCodeModal.college_email}.
+            </p>
+
+            <div style={{ display: 'flex', gap: '0.5rem', marginTop: '1.5rem' }}>
+              <button
+                onClick={() => {
+                  navigator.clipboard.writeText(singleStudentCodeModal.access_code);
+                  alert('Access code copied to clipboard!');
+                }}
+                className="btn btn-secondary"
+                style={{ flex: 1 }}
+              >
+                📋 Copy Code
+              </button>
+              <button
+                onClick={() => setSingleStudentCodeModal(null)}
+                className="btn btn-primary"
+                style={{ flex: 1 }}
+              >
+                Done
+              </button>
+            </div>
+          </div>
+        </Modal>
+      )}
+
+      {/* Printable Voter Slips Modal */}
+      <Modal
+        isOpen={isSlipsModalOpen}
+        title="Printable Voter Distribution Slips"
+        onClose={() => setIsSlipsModalOpen(false)}
+      >
+        <div style={{ padding: '0.25rem 0' }}>
+          <p style={{ fontSize: '0.875rem', color: 'var(--text-secondary)', marginBottom: '1rem' }} className="no-print">
+            Use this view to print individual physical voting slips for classroom distribution.
+          </p>
+
+          <div style={{ display: 'flex', gap: '0.5rem', marginBottom: '1.5rem' }} className="no-print">
+            <button onClick={() => window.print()} className="btn btn-primary" style={{ flex: 1 }}>
+              🖨️ Print Slips
+            </button>
+            <button onClick={() => setIsSlipsModalOpen(false)} className="btn btn-secondary">
+              Close
+            </button>
+          </div>
+
+          <div className="printable-area voter-slips-grid" style={{ maxHeight: '400px', overflowY: 'auto' }}>
+            {students.map((st) => (
+              <div key={st.id} className="voter-slip-card">
+                <div className="voter-slip-header">
+                  <strong style={{ fontSize: '0.875rem', color: '#0f172a' }}>KEC Digital Election</strong>
+                  <span style={{ fontSize: '0.75rem', color: '#64748b' }}>CR 2026</span>
+                </div>
+                <div style={{ fontSize: '0.875rem', fontWeight: 700, color: '#1e293b' }}>{st.student_name}</div>
+                <div style={{ fontSize: '0.75rem', color: '#64748b' }}>Roll: {st.student_id}</div>
+                <div style={{ fontSize: '0.75rem', color: '#64748b' }}>{st.college_email}</div>
+                <div className="voter-slip-code">
+                  Code: [CONFIDENTIAL]
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      </Modal>
+
+      {/* Official Results Certificate Modal */}
+      <Modal
+        isOpen={isCertificateModalOpen}
+        title="Official Election Results Certificate"
+        onClose={() => setIsCertificateModalOpen(false)}
+      >
+        <div style={{ padding: '0.25rem 0' }}>
+          <div style={{ display: 'flex', gap: '0.5rem', marginBottom: '1.5rem' }} className="no-print">
+            <button onClick={() => window.print()} className="btn btn-primary" style={{ flex: 1 }}>
+              🖨️ Print Official Certificate
+            </button>
+            <button onClick={() => setIsCertificateModalOpen(false)} className="btn btn-secondary">
+              Close
+            </button>
+          </div>
+
+          <div className="printable-area certificate-sheet" style={{ maxHeight: '450px', overflowY: 'auto' }}>
+            <div className="certificate-header-block">
+              <h2 style={{ margin: 0, fontSize: '1.75rem', color: '#0070f3', textTransform: 'uppercase', letterSpacing: '1px' }}>
+                Kuppam Engineering College
+              </h2>
+              <p style={{ margin: '0.25rem 0', fontWeight: 600, color: '#475569' }}>
+                Department of Computer Science & Engineering
+              </p>
+              <h3 style={{ marginTop: '1rem', color: '#0f172a', fontSize: '1.25rem' }}>
+                CERTIFICATE OF CLASS REPRESENTATIVE ELECTION
+              </h3>
+              <p style={{ fontSize: '0.875rem', color: '#64748b' }}>
+                Date: {new Date().toLocaleDateString('en-IN', { dateStyle: 'full' })}
+              </p>
+            </div>
+
+            <div style={{ margin: '1.5rem 0', lineHeight: 1.6, fontSize: '0.9375rem' }}>
+              <p>
+                This is to officially certify that the Class Representative (CR) Digital Election for the <strong>{elecTitle || 'CSE-B'}</strong> was conducted using the secure KEC Digital Voting Portal with row-level transactional integrity.
+              </p>
+              <p>
+                <strong>Summary of Election Turnout:</strong> Out of <strong>{stats?.totalEligible || 0}</strong> eligible registered students, a total of <strong>{stats?.totalVotes || 0}</strong> votes were cast, resulting in an overall voter turnout of <strong>{stats?.turnoutPercentage || 0}%</strong>.
+              </p>
+              <p>
+                <strong>Official Result:</strong> {stats?.winnerSummary || 'Pending final tally'}
+              </p>
+            </div>
+
+            <table className="audit-table" style={{ margin: '1.5rem 0' }}>
+              <thead>
+                <tr>
+                  <th>Rank / Candidate</th>
+                  <th>Roll ID</th>
+                  <th>Votes Received</th>
+                  <th>Vote Share</th>
+                </tr>
+              </thead>
+              <tbody>
+                {stats?.candidates.map((cand, idx) => (
+                  <tr key={cand.id}>
+                    <td style={{ fontWeight: 700 }}>#{idx + 1} {cand.name}</td>
+                    <td>{cand.student_id}</td>
+                    <td>{cand.vote_count || 0}</td>
+                    <td>{cand.percentage || 0}%</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+
+            <div className="certificate-signatures">
+              <div>
+                <div className="signature-line">Faculty Election Officer</div>
+              </div>
+              <div>
+                <div className="signature-line">Head of Department (CSE)</div>
+              </div>
+              <div>
+                <div className="signature-line">Principal / Dean</div>
+              </div>
+            </div>
           </div>
         </div>
       </Modal>
