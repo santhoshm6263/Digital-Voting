@@ -1,4 +1,5 @@
 import express from 'express';
+import fs from 'fs';
 import crypto from 'crypto';
 import cors from 'cors';
 import morgan from 'morgan';
@@ -820,17 +821,20 @@ app.delete('/api/admin/students', requireAuth, requireAdmin, async (req, res) =>
 });
 
 // ----------------------------------------------------
-// Static Files serving (Production)
+// Static Files serving (Production & Built Frontend)
 // ----------------------------------------------------
-if (process.env.NODE_ENV === 'production') {
-    app.use(express.static(path.join(__dirname, '../dist')));
+const distPath = path.join(__dirname, '../dist');
+if (fs.existsSync(distPath)) {
+    app.use(express.static(distPath));
     
-    // For single page React router routing
-    app.get('*', (req, res) => {
-        res.sendFile(path.join(__dirname, '../dist/index.html'));
+    // For single page React routing
+    app.get('*', (req, res, next) => {
+        if (req.path.startsWith('/api')) {
+            return next();
+        }
+        res.sendFile(path.join(distPath, 'index.html'));
     });
 } else {
-    // Basic root page for development health checks
     app.get('/', (req, res) => {
         res.send('KEC Class CR Election API running in Development Mode.');
     });

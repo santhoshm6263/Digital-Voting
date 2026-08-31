@@ -154,11 +154,13 @@ export async function getStudentById(id) {
 
 // Admin Operations
 export async function getAdminByUsername(username) {
+    const raw = username ? username.trim() : '';
+    const stripped = raw.replace('@', '');
     if (useMemoryDb) {
         // Quick fallback check for seeded admin password hash
-        return memoryDb.admins.find(a => a.username === username) || null;
+        return memoryDb.admins.find(a => a.username.toLowerCase() === raw.toLowerCase() || a.username.toLowerCase() === stripped.toLowerCase()) || null;
     }
-    const res = await pool.query('SELECT * FROM admins WHERE username = $1', [username]);
+    const res = await pool.query('SELECT * FROM admins WHERE LOWER(username) = LOWER($1) OR LOWER(username) = LOWER($2)', [raw, stripped]);
     return res.rows[0] || null;
 }
 
