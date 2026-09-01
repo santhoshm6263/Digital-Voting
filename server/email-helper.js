@@ -5,19 +5,33 @@ dotenv.config();
 // Create transporter dynamically so it doesn't throw or lock on startup if env is empty
 let transporter = null;
 
-function getTransporter() {
-    if (!transporter && process.env.SMTP_HOST && process.env.SMTP_USER) {
-        transporter = nodemailer.createTransport({
-            host: process.env.SMTP_HOST,
-            port: parseInt(process.env.SMTP_PORT || '587'),
-            secure: process.env.SMTP_PORT === '465', // true for 465, false for other ports
-            auth: {
-                user: process.env.SMTP_USER,
-                pass: process.env.SMTP_PASS
-            }
-        });
-    }
-    return transporter;
+export function getTransporter() {
+    const port = parseInt(process.env.SMTP_PORT || '587');
+    const isSecure = port === 465;
+
+    const host = process.env.SMTP_HOST || 'smtp.gmail.com';
+    const isGmail = host.toLowerCase().includes('gmail');
+
+    const config = isGmail ? {
+        service: 'gmail',
+        auth: {
+            user: process.env.SMTP_USER,
+            pass: process.env.SMTP_PASS?.replace(/\s+/g, '') // remove spaces from Google app passwords
+        }
+    } : {
+        host: host,
+        port: port,
+        secure: isSecure,
+        auth: {
+            user: process.env.SMTP_USER,
+            pass: process.env.SMTP_PASS?.replace(/\s+/g, '')
+        },
+        tls: {
+            rejectUnauthorized: false
+        }
+    };
+
+    return nodemailer.createTransport(config);
 }
 
 export async function sendAccessCodeEmail(email, name, accessCode) {
@@ -68,4 +82,36 @@ export async function sendAccessCodeEmail(email, name, accessCode) {
         console.error(`❌ Failed to send email to ${email}:`, err.message);
         return false;
     }
+}
+
+export async function verifyAndSendTestEmail(recipientEmail) {
+    const smtpUser = process.env.SMTP_USER;
+    if (!smtpUser || !process.env.SMTP_PASS) {
+        throw new Error('SMTP_USER or SMTP_PASS environment variables are not set on the server.');
+    }
+
+    const mailTransporter = getTransporter();
+    
+    // Test SMTP handshake
+    await mailTransporter.verify();
+
+    const mailOptions = {
+        from: process.env.SMTP_FROM || `"KEC CR Election Portal" <${smtpUser}>`,
+        to: recipientEmail,
+        subject: '🧪 KEC Voting Portal - SMTP Connection Test',
+        html: `
+            <div style="font-family: Arial, sans-serif; padding: 20px; max-width: 600px; border: 1px solid #e0e0e0; border-radius: 8px; margin: 0 auto; color: #1e293b;">
+                <h2 style="color: #0070f3;">✅ SMTP Mail Delivery Successful!</h2>
+                <p>Hello Administrator,</p>
+                <p>This test email confirms that your SMTP mail server settings are working properly.</p>
+                <p>Your KEC Digital Voting Portal is ready to email access codes directly to students.</p>
+                <div style="background-color: #f1f5f9; padding: 10px; border-radius: 4px; font-family: monospace; font-size: 12px; margin-top: 20px;">
+                    Timestamp: ${new Date().toISOString()}
+                </div>
+            </div>
+        `
+    };
+
+    const info = await mailTransporter.sendMail(mailOptions);
+    return { success: true, messageId: info.messageId };
 }

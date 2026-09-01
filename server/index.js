@@ -16,7 +16,7 @@ import {
     hashAccessCode, 
     verifyAccessCode 
 } from './crypto-helper.js';
-import { sendAccessCodeEmail } from './email-helper.js';
+import { sendAccessCodeEmail, verifyAndSendTestEmail } from './email-helper.js';
 
 // Load environment variables
 dotenv.config();
@@ -787,6 +787,24 @@ app.post('/api/admin/students/:id/resend-code', requireAuth, requireAdmin, async
     } catch (err) {
         console.error('Resend single student code error:', err);
         res.status(400).json({ error: err.message || 'Failed to resend access code.' });
+    }
+});
+
+// Test SMTP Email Delivery
+app.post('/api/admin/test-email', requireAuth, requireAdmin, async (req, res) => {
+    const { targetEmail } = req.body;
+    const emailToSend = targetEmail || process.env.SMTP_USER;
+    
+    if (!emailToSend) {
+        return res.status(400).json({ error: 'Please provide a recipient email address.' });
+    }
+
+    try {
+        await verifyAndSendTestEmail(emailToSend);
+        res.json({ success: true, message: `Test email sent successfully to ${emailToSend}! Please check your Inbox and Spam folders.` });
+    } catch (err) {
+        console.error('SMTP test failure:', err.message);
+        res.status(400).json({ error: `SMTP Failure: ${err.message}` });
     }
 });
 

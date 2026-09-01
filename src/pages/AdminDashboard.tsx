@@ -97,6 +97,37 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onLogout }) => {
   // Search filter - Roster
   const [rosterSearch, setRosterSearch] = useState('');
 
+  // SMTP Diagnostics State
+  const [testEmailAddress, setTestEmailAddress] = useState('');
+  const [isSendingTestEmail, setIsSendingTestEmail] = useState(false);
+  const [testEmailResult, setTestEmailResult] = useState<{ success: boolean; message: string } | null>(null);
+
+  const handleSendTestEmail = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!testEmailAddress.trim()) {
+      setAlertMsg({ type: 'error', text: 'Please enter an email address to send a test email.' });
+      return;
+    }
+    setIsSendingTestEmail(true);
+    setTestEmailResult(null);
+    try {
+      const res = await fetch('/api/admin/test-email', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ targetEmail: testEmailAddress.trim() })
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Failed to dispatch test email.');
+      setTestEmailResult({ success: true, message: data.message || 'Test email delivered successfully!' });
+      setAlertMsg({ type: 'success', text: data.message || 'Test email delivered successfully!' });
+    } catch (err: any) {
+      setTestEmailResult({ success: false, message: err.message });
+      setAlertMsg({ type: 'error', text: err.message });
+    } finally {
+      setIsSendingTestEmail(false);
+    }
+  };
+
   const loadDashboardData = async () => {
     setLoading(true);
     try {
@@ -878,6 +909,67 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onLogout }) => {
                   ))}
                 </tbody>
               </table>
+            )}
+          </div>
+
+          {/* SMTP Email Diagnostics Box */}
+          <div style={{
+            marginTop: '2rem',
+            padding: '1.5rem',
+            backgroundColor: '#ffffff',
+            border: '1px solid var(--border-color)',
+            borderRadius: 'var(--border-radius-md)',
+            boxShadow: 'var(--shadow-sm)'
+          }}>
+            <div>
+              <h4 style={{ margin: 0, color: 'var(--primary-color)', display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+                <span>📧</span> SMTP Mail Server Diagnostics & Test
+              </h4>
+              <p style={{ fontSize: '0.875rem', color: 'var(--text-secondary)', margin: '0.25rem 0 0 0' }}>
+                Verify your Gmail SMTP credentials and test live delivery directly to your inbox.
+              </p>
+            </div>
+
+            <form onSubmit={handleSendTestEmail} style={{ display: 'flex', gap: '0.75rem', marginTop: '1rem', flexWrap: 'wrap' }}>
+              <input
+                type="email"
+                className="form-control"
+                style={{ flex: '1 1 280px' }}
+                placeholder="Enter recipient email (e.g. yourname@gmail.com)..."
+                value={testEmailAddress}
+                onChange={(e) => setTestEmailAddress(e.target.value)}
+                disabled={isSendingTestEmail}
+                required
+              />
+              <button 
+                type="submit" 
+                className="btn btn-primary"
+                disabled={isSendingTestEmail}
+                style={{ whiteSpace: 'nowrap' }}
+              >
+                {isSendingTestEmail ? '⏳ Testing Connection...' : '✉️ Send Test Email'}
+              </button>
+            </form>
+
+            {testEmailResult && (
+              <div style={{
+                marginTop: '1rem',
+                padding: '0.75rem 1rem',
+                borderRadius: 'var(--border-radius-sm)',
+                fontSize: '0.875rem',
+                backgroundColor: testEmailResult.success ? 'var(--success-bg)' : '#fef2f2',
+                color: testEmailResult.success ? 'var(--success-color)' : '#b91c1c',
+                border: `1px solid ${testEmailResult.success ? '#a7f3d0' : '#fecaca'}`,
+                display: 'flex',
+                alignItems: 'flex-start',
+                gap: '0.5rem'
+              }}>
+                <span>{testEmailResult.success ? '✅' : '❌'}</span>
+                <div>
+                  <strong>{testEmailResult.success ? 'SMTP Connection Succeeded:' : 'SMTP Error Details:'}</strong>
+                  <div style={{ marginTop: '0.25rem', wordBreak: 'break-word' }}>{testEmailResult.message}</div>
+                </div>
+              </div>
             )}
           </div>
         </div>
