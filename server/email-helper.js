@@ -29,48 +29,114 @@ export function getTransporter() {
     });
 }
 
-export async function sendAccessCodeEmail(email, name, accessCode) {
-    const smtpHost = process.env.SMTP_HOST;
-    const smtpUser = process.env.SMTP_USER;
+// Unified Email Dispatcher (Supports Resend HTTP API, Brevo API, and Standard SMTP)
+async function sendRawEmail({ to, subject, html, text }) {
+    // 1. Check for Resend API Key (Bypasses Render SMTP port blocking via HTTPS 443)
+    const resendKey = process.env.RESEND_API_KEY;
+    if (resendKey) {
+        const fromAddress = process.env.SMTP_FROM || 'KEC CR Election <onboarding@resend.dev>';
+        const cleanFrom = fromAddress.includes('<') ? fromAddress : `KEC CR Election <${fromAddress}>`;
+        
+        const response = await fetch('https://api.resend.com/emails', {
+            method: 'POST',
+            headers: {
+                'Authorization': `Bearer ${resendKey.trim()}`,
+                'Content-Type': 'application/json'
+            },
+            body: JSON.stringify({
+                from: cleanFrom.includes('@resend.dev') || process.env.RESEND_FROM ? (process.env.RESEND_FROM || cleanFrom) : 'KEC CR Election <onboarding@resend.dev>',
+                to: [to],
+                subject: subject,
+                html: html
+            })
+        });
 
-    if (!smtpHost || !smtpUser || smtpHost === 'smtp.example.com' || smtpUser === 'your-email@kec.ac.in') {
-        console.warn(`⚠️ SMTP Mail Server not configured in .env. Skipping email delivery to ${email} (Access Code: ${accessCode})`);
-        return false;
+        const data = await response.json();
+        if (!response.ok) {
+            throw new Error(`Resend API Error: ${data.message || JSON.stringify(data)}`);
+        }
+        return { success: true, messageId: data.id };
+    }
+
+    // 2. Check for Brevo API Key
+    const brevoKey = process.env.BREVO_API_KEY;
+    if (brevoKey) {
+        const senderEmail = process.env.SMTP_USER || 'noreply@kec.ac.in';
+        const response = await fetch('https://api.brevo.com/v3/smtp/email', {
+            method: 'POST',
+            headers: {
+                'api-key': brevoKey.trim(),
+                'Content-Type': 'application/json'
+            },
+            body: JSON.stringify({
+                sender: { name: 'KEC CR Election', email: senderEmail },
+                to: [{ email: to }],
+                subject: subject,
+                htmlContent: html
+            })
+        });
+
+        const data = await response.json();
+        if (!response.ok) {
+            throw new Error(`Brevo API Error: ${data.message || JSON.stringify(data)}`);
+        }
+        return { success: true, messageId: data.messageId };
+    }
+
+    // 3. Fallback to Standard SMTP (Nodemailer)
+    const smtpUser = process.env.SMTP_USER;
+    if (!smtpUser || !process.env.SMTP_PASS) {
+        throw new Error('No email provider configured. Please set RESEND_API_KEY (Recommended on Render) or SMTP_USER & SMTP_PASS.');
     }
 
     const mailTransporter = getTransporter();
-    if (!mailTransporter) {
-        console.warn(`⚠️ Failed to initialize nodemailer transporter. Skipping email delivery to ${email}`);
+    const mailOptions = {
+        from: process.env.SMTP_FROM || `"KEC CR Election Portal" <${smtpUser}>`,
+        to: to,
+        subject: subject,
+        html: html
+    };
+
+    const info = await mailTransporter.sendMail(mailOptions);
+    return { success: true, messageId: info.messageId };
+}
+
+export async function sendAccessCodeEmail(email, name, accessCode) {
+    const hasResend = !!process.env.RESEND_API_KEY;
+    const hasBrevo = !!process.env.BREVO_API_KEY;
+    const hasSmtp = !!process.env.SMTP_USER && !!process.env.SMTP_PASS;
+
+    if (!hasResend && !hasBrevo && !hasSmtp) {
+        console.warn(`⚠️ No email service configured. Skipping email delivery to ${email} (Access Code: ${accessCode})`);
         return false;
     }
 
-    const mailOptions = {
-        from: process.env.SMTP_FROM || `"KEC CR Election Portal" <${smtpUser}>`,
-        to: email,
-        subject: 'Your KEC Class CR Election Access Code',
-        html: `
-            <div style="font-family: Arial, sans-serif; padding: 20px; max-width: 600px; border: 1px solid #e0e0e0; border-radius: 8px; margin: 0 auto; color: #1e293b;">
-                <div style="text-align: center; border-bottom: 2px solid #3b82f6; padding-bottom: 15px; margin-bottom: 20px;">
-                    <span style="background-color: #3b82f6; color: white; padding: 4px 10px; font-weight: bold; border-radius: 4px; font-size: 14px; text-transform: uppercase; letter-spacing: 1px;">KEC Portal</span>
-                    <h2 style="color: #1e3a8a; margin: 10px 0 0 0; font-size: 22px;">Class CR Digital Voting</h2>
-                </div>
-                <p>Hello <strong>${name}</strong>,</p>
-                <p>You have been registered as an eligible voter in the upcoming Class Representative (CR) Election.</p>
-                <p>Below is your private, secure <strong>Election Access Code</strong>. Please keep this code confidential. You will need it to cast your vote:</p>
-                <div style="background-color: #f8fafc; border: 1px solid #e2e8f0; border-radius: 6px; padding: 20px; text-align: center; margin: 25px 0;">
-                    <span style="font-size: 13px; font-weight: 600; color: #64748b; text-transform: uppercase; letter-spacing: 1px; display: block; margin-bottom: 8px;">Voter Access Code</span>
-                    <code style="font-size: 28px; font-weight: 800; color: #2563eb; letter-spacing: 3px; font-family: monospace; background-color: #eff6ff; padding: 5px 15px; border-radius: 4px; border: 1px dashed #bfdbfe;">${accessCode}</code>
-                </div>
-                <p>To vote, navigate to the KEC CR Election portal page, enter your email/roll number and this code, then choose your candidate.</p>
-                <p style="font-size: 12px; color: #94a3b8; margin-top: 35px; border-top: 1px solid #f1f5f9; padding-top: 15px; text-align: center;">
-                    This is an automated system message from the KEC CR Election server. Please do not reply.
-                </p>
+    const html = `
+        <div style="font-family: Arial, sans-serif; padding: 20px; max-width: 600px; border: 1px solid #e0e0e0; border-radius: 8px; margin: 0 auto; color: #1e293b;">
+            <div style="text-align: center; border-bottom: 2px solid #3b82f6; padding-bottom: 15px; margin-bottom: 20px;">
+                <span style="background-color: #3b82f6; color: white; padding: 4px 10px; font-weight: bold; border-radius: 4px; font-size: 14px; text-transform: uppercase; letter-spacing: 1px;">KEC Portal</span>
+                <h2 style="color: #1e3a8a; margin: 10px 0 0 0; font-size: 22px;">Class CR Digital Voting</h2>
             </div>
-        `
-    };
+            <p>Hello <strong>${name}</strong>,</p>
+            <p>You have been registered as an eligible voter in the upcoming Class Representative (CR) Election.</p>
+            <p>Below is your private, secure <strong>Election Access Code</strong>. Please keep this code confidential. You will need it to cast your vote:</p>
+            <div style="background-color: #f8fafc; border: 1px solid #e2e8f0; border-radius: 6px; padding: 20px; text-align: center; margin: 25px 0;">
+                <span style="font-size: 13px; font-weight: 600; color: #64748b; text-transform: uppercase; letter-spacing: 1px; display: block; margin-bottom: 8px;">Voter Access Code</span>
+                <code style="font-size: 28px; font-weight: 800; color: #2563eb; letter-spacing: 3px; font-family: monospace; background-color: #eff6ff; padding: 5px 15px; border-radius: 4px; border: 1px dashed #bfdbfe;">${accessCode}</code>
+            </div>
+            <p>To vote, navigate to the KEC CR Election portal page, enter your email/roll number and this code, then choose your candidate.</p>
+            <p style="font-size: 12px; color: #94a3b8; margin-top: 35px; border-top: 1px solid #f1f5f9; padding-top: 15px; text-align: center;">
+                This is an automated system message from the KEC CR Election server. Please do not reply.
+            </p>
+        </div>
+    `;
 
     try {
-        await mailTransporter.sendMail(mailOptions);
+        await sendRawEmail({
+            to: email,
+            subject: 'Your KEC Class CR Election Access Code',
+            html: html
+        });
         console.log(`✉️ Election Access Code email successfully sent to: ${email}`);
         return true;
     } catch (err) {
@@ -80,33 +146,21 @@ export async function sendAccessCodeEmail(email, name, accessCode) {
 }
 
 export async function verifyAndSendTestEmail(recipientEmail) {
-    const smtpUser = process.env.SMTP_USER;
-    if (!smtpUser || !process.env.SMTP_PASS) {
-        throw new Error('SMTP_USER or SMTP_PASS environment variables are not set on the server.');
-    }
-
-    const mailTransporter = getTransporter();
-    
-    // Test SMTP handshake
-    await mailTransporter.verify();
-
-    const mailOptions = {
-        from: process.env.SMTP_FROM || `"KEC CR Election Portal" <${smtpUser}>`,
-        to: recipientEmail,
-        subject: '🧪 KEC Voting Portal - SMTP Connection Test',
-        html: `
-            <div style="font-family: Arial, sans-serif; padding: 20px; max-width: 600px; border: 1px solid #e0e0e0; border-radius: 8px; margin: 0 auto; color: #1e293b;">
-                <h2 style="color: #0070f3;">✅ SMTP Mail Delivery Successful!</h2>
-                <p>Hello Administrator,</p>
-                <p>This test email confirms that your SMTP mail server settings are working properly.</p>
-                <p>Your KEC Digital Voting Portal is ready to email access codes directly to students.</p>
-                <div style="background-color: #f1f5f9; padding: 10px; border-radius: 4px; font-family: monospace; font-size: 12px; margin-top: 20px;">
-                    Timestamp: ${new Date().toISOString()}
-                </div>
+    const html = `
+        <div style="font-family: Arial, sans-serif; padding: 20px; max-width: 600px; border: 1px solid #e0e0e0; border-radius: 8px; margin: 0 auto; color: #1e293b;">
+            <h2 style="color: #0070f3;">✅ Mail Delivery Successful!</h2>
+            <p>Hello Administrator,</p>
+            <p>This test email confirms that your mail delivery settings are working properly.</p>
+            <p>Your KEC Digital Voting Portal is ready to email access codes directly to students.</p>
+            <div style="background-color: #f1f5f9; padding: 10px; border-radius: 4px; font-family: monospace; font-size: 12px; margin-top: 20px;">
+                Timestamp: ${new Date().toISOString()}
             </div>
-        `
-    };
+        </div>
+    `;
 
-    const info = await mailTransporter.sendMail(mailOptions);
-    return { success: true, messageId: info.messageId };
+    return await sendRawEmail({
+        to: recipientEmail,
+        subject: '🧪 KEC Voting Portal - Email Delivery Test',
+        html: html
+    });
 }
