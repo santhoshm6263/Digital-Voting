@@ -58,36 +58,12 @@ async function sendRawEmail({ to, subject, html, text }) {
         return { success: true, messageId: data.id };
     }
 
-    // 2. Check for Brevo (Supports both REST API keys xkeysib and SMTP keys xsmtpsib)
+    // 2. Check for Brevo API Key (Uses HTTPS 443 to bypass Render SMTP port blocking)
     const rawBrevoKey = process.env.BREVO_API_KEY || process.env.BREVO_KEY || process.env.brevo_api_key;
     if (rawBrevoKey && rawBrevoKey.trim().length > 5) {
         const cleanBrevoKey = rawBrevoKey.replace(/['"]+/g, '').trim();
         const senderEmail = (process.env.SMTP_USER || 'mmsanthosh2006@gmail.com').replace(/['"]+/g, '').trim();
 
-        // If it is an SMTP key (starts with xsmtpsib)
-        if (cleanBrevoKey.startsWith('xsmtpsib')) {
-            const brevoTransporter = nodemailer.createTransport({
-                host: 'smtp-relay.brevo.com',
-                port: 587,
-                secure: false,
-                auth: {
-                    user: senderEmail,
-                    pass: cleanBrevoKey
-                },
-                connectionTimeout: 10000,
-                tls: { rejectUnauthorized: false }
-            });
-
-            const info = await brevoTransporter.sendMail({
-                from: `"KEC CR Election" <${senderEmail}>`,
-                to: to,
-                subject: subject,
-                html: html
-            });
-            return { success: true, messageId: info.messageId };
-        }
-        
-        // Otherwise use Brevo v3 REST API (xkeysib)
         const response = await fetch('https://api.brevo.com/v3/smtp/email', {
             method: 'POST',
             headers: {
@@ -105,9 +81,9 @@ async function sendRawEmail({ to, subject, html, text }) {
 
         const data = await response.json();
         if (!response.ok) {
-            throw new Error(`Brevo Error: ${data.message || JSON.stringify(data)}. (Make sure your Brevo account email is confirmed and API key is generated under the "API Keys" tab)`);
+            throw new Error(`Brevo Error: ${data.message || JSON.stringify(data)}`);
         }
-        return { success: true, messageId: data.messageId };
+        return { success: true, messageId: data.messageId || data.id || 'OK' };
     }
 
     // 3. Fallback to Standard SMTP (Nodemailer)
