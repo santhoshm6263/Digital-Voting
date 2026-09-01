@@ -34,7 +34,7 @@ async function sendRawEmail({ to, subject, html, text }) {
     // 1. Check for SendGrid API Key (Bypasses Render SMTP port blocking via HTTPS 443)
     const sendGridKey = process.env.SENDGRID_API_KEY || process.env.SENDGRID_KEY || process.env.sendgrid_api_key;
     if (sendGridKey && sendGridKey.trim().length > 5) {
-        const cleanKey = sendGridKey.replace(/['"]+/g, '').trim();
+        const cleanKey = sendGridKey.replace(/['"]+/g, '').replace(/^Bearer\s+/i, '').trim();
         const senderEmail = (process.env.SMTP_USER || process.env.SENDGRID_FROM || 'mmsanthosh2006@gmail.com').replace(/['"]+/g, '').trim();
 
         const response = await fetch('https://api.sendgrid.com/v3/mail/send', {
