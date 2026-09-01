@@ -191,13 +191,22 @@ export async function getStudentById(id) {
 
 // Admin Operations
 export async function getAdminByUsername(username) {
-    const raw = username ? username.trim() : '';
+    if (!username) return null;
+    const raw = username.trim();
     const stripped = raw.split('@')[0];
+    const noAt = raw.replace(/@/g, '');
     if (useMemoryDb) {
         // Quick fallback check for seeded admin password hash
-        return memoryDb.admins.find(a => a.username.toLowerCase() === raw.toLowerCase() || a.username.toLowerCase() === stripped.toLowerCase()) || null;
+        return memoryDb.admins.find(a => 
+            a.username.toLowerCase() === raw.toLowerCase() || 
+            a.username.toLowerCase() === stripped.toLowerCase() ||
+            a.username.toLowerCase() === noAt.toLowerCase()
+        ) || null;
     }
-    const res = await pool.query('SELECT * FROM admins WHERE LOWER(username) = LOWER($1) OR LOWER(username) = LOWER($2)', [raw, stripped]);
+    const res = await pool.query(
+        'SELECT * FROM admins WHERE LOWER(username) = LOWER($1) OR LOWER(username) = LOWER($2) OR LOWER(username) = LOWER($3)',
+        [raw, stripped, noAt]
+    );
     return res.rows[0] || null;
 }
 

@@ -171,7 +171,7 @@ export const Landing: React.FC<LandingProps> = ({
     }
   };
 
-  const cardMaxWidth = activeTab === 'monitor' ? '680px' : '460px';
+  const cardMaxWidth = activeTab === 'monitor' ? '700px' : '490px';
 
   return (
     <div className="landing-hero fade-in">
@@ -183,7 +183,7 @@ export const Landing: React.FC<LandingProps> = ({
 
       {/* Live Countdown Banner on Landing */}
       {timeLeft && (
-        <div style={{ maxWidth: '450px', margin: '1.25rem auto 0 auto' }}>
+        <div style={{ maxWidth: '480px', margin: '1.25rem auto 0 auto' }}>
           <div className="countdown-banner">
             <div className="countdown-title">
               <span>⏱️ Election Deadline:</span>
@@ -239,15 +239,15 @@ export const Landing: React.FC<LandingProps> = ({
         </div>
       )}
 
-      <div className="login-card" style={{ maxWidth: cardMaxWidth, margin: '1.5rem auto 0 auto', transition: 'max-width 0.3s ease' }}>
+      <div className="login-card" style={{ maxWidth: cardMaxWidth, margin: '1.5rem auto 0 auto', transition: 'max-width 0.3s ease', padding: '2.5rem 2rem' }}>
         
         {/* Navigation Tabs (Voter Login, Live Monitor, Admin) */}
         <div style={{
-          display: 'flex',
+          display: 'grid',
+          gridTemplateColumns: 'repeat(3, 1fr)',
           borderBottom: '2px solid var(--border-color)',
           marginBottom: '1.5rem',
-          gap: '0.5rem',
-          overflowX: 'auto'
+          gap: '0.25rem'
         }}>
           <button
             type="button"
@@ -256,20 +256,22 @@ export const Landing: React.FC<LandingProps> = ({
               setError(null);
             }}
             style={{
-              flex: 1,
-              padding: '0.75rem 0.5rem',
+              padding: '0.65rem 0.25rem',
               fontWeight: '600',
-              fontSize: '0.9375rem',
+              fontSize: '0.875rem',
               color: activeTab === 'student' ? 'var(--accent-color)' : 'var(--text-secondary)',
               border: 'none',
               borderBottom: activeTab === 'student' ? '3px solid var(--accent-color)' : '3px solid transparent',
               background: 'transparent',
               cursor: 'pointer',
-              whiteSpace: 'nowrap',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              gap: '0.25rem',
               transition: 'var(--transition-fast)'
             }}
           >
-            🗳️ Voter Login
+            <span>🗳️ Voter</span>
           </button>
 
           <button
@@ -279,27 +281,23 @@ export const Landing: React.FC<LandingProps> = ({
               setError(null);
             }}
             style={{
-              flex: 1.2,
-              padding: '0.75rem 0.5rem',
+              padding: '0.65rem 0.25rem',
               fontWeight: '600',
-              fontSize: '0.9375rem',
+              fontSize: '0.875rem',
               color: activeTab === 'monitor' ? '#dc2626' : 'var(--text-secondary)',
               border: 'none',
               borderBottom: activeTab === 'monitor' ? '3px solid #dc2626' : '3px solid transparent',
               background: 'transparent',
               cursor: 'pointer',
-              display: 'inline-flex',
+              display: 'flex',
               alignItems: 'center',
               justifyContent: 'center',
-              gap: '0.375rem',
-              whiteSpace: 'nowrap',
+              gap: '0.3rem',
               transition: 'var(--transition-fast)'
             }}
           >
-            <span>📊 Live Monitor</span>
-            <span className="live-badge-pill" style={{ fontSize: '0.6875rem', padding: '0.1rem 0.4rem' }}>
-              <span className="live-dot"></span> LIVE
-            </span>
+            <span>📊 Live Tally</span>
+            <span className="live-dot" style={{ width: '6px', height: '6px' }}></span>
           </button>
 
           <button
@@ -309,20 +307,22 @@ export const Landing: React.FC<LandingProps> = ({
               setError(null);
             }}
             style={{
-              flex: 1,
-              padding: '0.75rem 0.5rem',
+              padding: '0.65rem 0.25rem',
               fontWeight: '600',
-              fontSize: '0.9375rem',
+              fontSize: '0.875rem',
               color: activeTab === 'admin' ? 'var(--accent-color)' : 'var(--text-secondary)',
               border: 'none',
               borderBottom: activeTab === 'admin' ? '3px solid var(--accent-color)' : '3px solid transparent',
               background: 'transparent',
               cursor: 'pointer',
-              whiteSpace: 'nowrap',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              gap: '0.25rem',
               transition: 'var(--transition-fast)'
             }}
           >
-            🔐 Admin Panel
+            <span>🔐 Admin</span>
           </button>
         </div>
 
