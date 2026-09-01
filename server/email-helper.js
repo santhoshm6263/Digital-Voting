@@ -8,30 +8,25 @@ let transporter = null;
 export function getTransporter() {
     const port = parseInt(process.env.SMTP_PORT || '587');
     const isSecure = port === 465;
-
     const host = process.env.SMTP_HOST || 'smtp.gmail.com';
-    const isGmail = host.toLowerCase().includes('gmail');
+    const user = process.env.SMTP_USER ? process.env.SMTP_USER.trim() : '';
+    const pass = process.env.SMTP_PASS ? process.env.SMTP_PASS.replace(/\s+/g, '') : '';
 
-    const config = isGmail ? {
-        service: 'gmail',
-        auth: {
-            user: process.env.SMTP_USER,
-            pass: process.env.SMTP_PASS?.replace(/\s+/g, '') // remove spaces from Google app passwords
-        }
-    } : {
+    return nodemailer.createTransport({
         host: host,
         port: port,
-        secure: isSecure,
+        secure: isSecure, // true for 465, false for 587
         auth: {
-            user: process.env.SMTP_USER,
-            pass: process.env.SMTP_PASS?.replace(/\s+/g, '')
+            user: user,
+            pass: pass
         },
+        connectionTimeout: 10000, // 10s timeout
+        greetingTimeout: 10000,
+        socketTimeout: 15000,
         tls: {
             rejectUnauthorized: false
         }
-    };
-
-    return nodemailer.createTransport(config);
+    });
 }
 
 export async function sendAccessCodeEmail(email, name, accessCode) {
