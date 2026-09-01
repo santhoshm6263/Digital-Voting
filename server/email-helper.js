@@ -32,8 +32,8 @@ export function getTransporter() {
 // Unified Email Dispatcher (Supports Resend HTTP API, Brevo API, and Standard SMTP)
 async function sendRawEmail({ to, subject, html, text }) {
     // 1. Check for Resend API Key (Bypasses Render SMTP port blocking via HTTPS 443)
-    const resendKey = process.env.RESEND_API_KEY;
-    if (resendKey) {
+    const resendKey = process.env.RESEND_API_KEY || process.env.RESEND_KEY || process.env.resend_api_key;
+    if (resendKey && resendKey.trim().length > 5) {
         const fromAddress = process.env.SMTP_FROM || 'KEC CR Election <onboarding@resend.dev>';
         const cleanFrom = fromAddress.includes('<') ? fromAddress : `KEC CR Election <${fromAddress}>`;
         
@@ -59,8 +59,8 @@ async function sendRawEmail({ to, subject, html, text }) {
     }
 
     // 2. Check for Brevo (Supports both REST API keys xkeysib and SMTP keys xsmtpsib)
-    const rawBrevoKey = process.env.BREVO_API_KEY;
-    if (rawBrevoKey) {
+    const rawBrevoKey = process.env.BREVO_API_KEY || process.env.BREVO_KEY || process.env.brevo_api_key;
+    if (rawBrevoKey && rawBrevoKey.trim().length > 5) {
         const cleanBrevoKey = rawBrevoKey.replace(/['"]+/g, '').trim();
         const senderEmail = (process.env.SMTP_USER || 'mmsanthosh2006@gmail.com').replace(/['"]+/g, '').trim();
 
