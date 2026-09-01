@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import Alert from '../components/Alert';
 
 interface LandingProps {
@@ -10,7 +10,33 @@ interface LandingProps {
   endTime?: string | null;
 }
 
-type LoginTab = 'student' | 'admin';
+interface CandidateStat {
+  id: number;
+  name: string;
+  student_id: string;
+  photo_url: string;
+  manifesto: string;
+  vote_count: number;
+  percentage: number;
+}
+
+interface LiveResultsData {
+  election: {
+    id: number;
+    title: string;
+    status: 'draft' | 'open' | 'closed';
+    start_time?: string;
+    end_time?: string;
+  };
+  totalEligible: number;
+  totalVotes: number;
+  turnoutPercentage: number;
+  candidates: CandidateStat[];
+  winnerSummary: string;
+  lastUpdated: string;
+}
+
+type LoginTab = 'student' | 'monitor' | 'admin';
 
 export const Landing: React.FC<LandingProps> = ({
   onStudentLogin,
@@ -22,6 +48,12 @@ export const Landing: React.FC<LandingProps> = ({
 }) => {
   const [activeTab, setActiveTab] = useState<LoginTab>('student');
   
+  // Live Monitor States
+  const [liveData, setLiveData] = useState<LiveResultsData | null>(null);
+  const [liveLoading, setLiveLoading] = useState(false);
+  const [autoRefresh, setAutoRefresh] = useState(true);
+  const [lastRefreshedAt, setLastRefreshedAt] = useState<string>('');
+
   // Countdown calculation
   const [timeLeft, setTimeLeft] = useState<{ hours: number; minutes: number; seconds: number; isExpired: boolean } | null>(null);
 
@@ -49,8 +81,44 @@ export const Landing: React.FC<LandingProps> = ({
     return () => clearInterval(interval);
   }, [endTime]);
 
+  // Fetch Public Live Results
+  const fetchLiveResults = useCallback(async (showLoading = false) => {
+    if (showLoading) setLiveLoading(true);
+    try {
+      const res = await fetch('/api/public/live-results');
+      if (res.ok) {
+        const data = await res.json() as LiveResultsData;
+        setLiveData(data);
+        setLastRefreshedAt(new Date().toLocaleTimeString());
+      }
+    } catch (err) {
+      console.warn('Could not fetch live results:', err);
+    } finally {
+      if (showLoading) setLiveLoading(false);
+    }
+  }, []);
+
+  // Poll live results when monitor tab is active or on initial load
+  useEffect(() => {
+    fetchLiveResults();
+  }, [fetchLiveResults]);
+
+  useEffect(() => {
+    if (activeTab === 'monitor') {
+      fetchLiveResults(true);
+    }
+  }, [activeTab, fetchLiveResults]);
+
+  useEffect(() => {
+    if (!autoRefresh || activeTab !== 'monitor') return;
+    const interval = setInterval(() => {
+      fetchLiveResults(false);
+    }, 4000);
+    return () => clearInterval(interval);
+  }, [autoRefresh, activeTab, fetchLiveResults]);
+
   // Student Form states
-  const [studentEmail, setStudentEmail] = useState('');
+  const [studentIdentifier, setStudentIdentifier] = useState('');
   const [accessCode, setAccessCode] = useState('');
 
   // Admin Form states
@@ -61,7 +129,7 @@ export const Landing: React.FC<LandingProps> = ({
 
   const handleStudentSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!studentEmail.trim()) {
+    if (!studentIdentifier.trim()) {
       setError('Please provide your College Email or Roll ID.');
       return;
     }
@@ -73,7 +141,7 @@ export const Landing: React.FC<LandingProps> = ({
     setIsSubmitting(true);
     setError(null);
     try {
-      await onStudentLogin(studentEmail.trim(), accessCode.trim());
+      await onStudentLogin(studentIdentifier.trim(), accessCode.trim());
     } catch (err: any) {
       // Error handled by parent App.tsx
     } finally {
@@ -103,17 +171,19 @@ export const Landing: React.FC<LandingProps> = ({
     }
   };
 
+  const cardMaxWidth = activeTab === 'monitor' ? '680px' : '460px';
+
   return (
     <div className="landing-hero fade-in">
       <span className="landing-badge">KEC Academic Portal</span>
-      <h2>{electionTitle || 'KEC Class CR Election'}</h2>
+      <h2>{electionTitle || liveData?.election?.title || 'KEC Class CR Election'}</h2>
       <p style={{ color: 'var(--text-secondary)', fontSize: '1.125rem', marginTop: '0.25rem' }}>
-        Digital Voting Portal
+        Digital Voting Portal & Real-Time Election Monitor
       </p>
 
       {/* Live Countdown Banner on Landing */}
       {timeLeft && (
-        <div style={{ maxWidth: '450px', margin: '1.5rem auto 0 auto' }}>
+        <div style={{ maxWidth: '450px', margin: '1.25rem auto 0 auto' }}>
           <div className="countdown-banner">
             <div className="countdown-title">
               <span>⏱️ Election Deadline:</span>
@@ -143,14 +213,41 @@ export const Landing: React.FC<LandingProps> = ({
         </div>
       )}
 
-      <div className="login-card" style={{ maxWidth: '450px', margin: '2rem auto 0 auto' }}>
+      {/* Quick Switch / Monitor CTA */}
+      {activeTab !== 'monitor' && (
+        <div style={{ marginTop: '1rem' }}>
+          <button
+            type="button"
+            onClick={() => {
+              setActiveTab('monitor');
+              setError(null);
+            }}
+            className="btn btn-secondary"
+            style={{
+              padding: '0.45rem 1rem',
+              fontSize: '0.875rem',
+              borderRadius: '9999px',
+              border: '1px solid #bfdbfe',
+              background: '#eff6ff',
+              color: '#1d4ed8',
+              gap: '0.5rem'
+            }}
+          >
+            <span className="live-dot" style={{ backgroundColor: '#2563eb' }}></span>
+            <span>View Real-Time Vote Counts ({liveData?.totalVotes ?? 0} Votes Cast)</span>
+          </button>
+        </div>
+      )}
+
+      <div className="login-card" style={{ maxWidth: cardMaxWidth, margin: '1.5rem auto 0 auto', transition: 'max-width 0.3s ease' }}>
         
-        {/* Navigation Tabs */}
+        {/* Navigation Tabs (Voter Login, Live Monitor, Admin) */}
         <div style={{
           display: 'flex',
           borderBottom: '2px solid var(--border-color)',
           marginBottom: '1.5rem',
-          gap: '1rem'
+          gap: '0.5rem',
+          overflowX: 'auto'
         }}>
           <button
             type="button"
@@ -160,19 +257,51 @@ export const Landing: React.FC<LandingProps> = ({
             }}
             style={{
               flex: 1,
-              padding: '0.75rem 0',
+              padding: '0.75rem 0.5rem',
               fontWeight: '600',
-              fontSize: '1rem',
+              fontSize: '0.9375rem',
               color: activeTab === 'student' ? 'var(--accent-color)' : 'var(--text-secondary)',
               border: 'none',
               borderBottom: activeTab === 'student' ? '3px solid var(--accent-color)' : '3px solid transparent',
               background: 'transparent',
               cursor: 'pointer',
+              whiteSpace: 'nowrap',
               transition: 'var(--transition-fast)'
             }}
           >
-            Voter Login
+            🗳️ Voter Login
           </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              setActiveTab('monitor');
+              setError(null);
+            }}
+            style={{
+              flex: 1.2,
+              padding: '0.75rem 0.5rem',
+              fontWeight: '600',
+              fontSize: '0.9375rem',
+              color: activeTab === 'monitor' ? '#dc2626' : 'var(--text-secondary)',
+              border: 'none',
+              borderBottom: activeTab === 'monitor' ? '3px solid #dc2626' : '3px solid transparent',
+              background: 'transparent',
+              cursor: 'pointer',
+              display: 'inline-flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              gap: '0.375rem',
+              whiteSpace: 'nowrap',
+              transition: 'var(--transition-fast)'
+            }}
+          >
+            <span>📊 Live Monitor</span>
+            <span className="live-badge-pill" style={{ fontSize: '0.6875rem', padding: '0.1rem 0.4rem' }}>
+              <span className="live-dot"></span> LIVE
+            </span>
+          </button>
+
           <button
             type="button"
             onClick={() => {
@@ -181,18 +310,19 @@ export const Landing: React.FC<LandingProps> = ({
             }}
             style={{
               flex: 1,
-              padding: '0.75rem 0',
+              padding: '0.75rem 0.5rem',
               fontWeight: '600',
-              fontSize: '1rem',
+              fontSize: '0.9375rem',
               color: activeTab === 'admin' ? 'var(--accent-color)' : 'var(--text-secondary)',
               border: 'none',
               borderBottom: activeTab === 'admin' ? '3px solid var(--accent-color)' : '3px solid transparent',
               background: 'transparent',
               cursor: 'pointer',
+              whiteSpace: 'nowrap',
               transition: 'var(--transition-fast)'
             }}
           >
-            Admin Panel
+            🔐 Admin Panel
           </button>
         </div>
 
@@ -204,29 +334,38 @@ export const Landing: React.FC<LandingProps> = ({
           </div>
         )}
 
-        {/* Student Portal Form */}
+        {/* -------------------------------------------------- */}
+        {/* TAB 1: Voter Login Portal                          */}
+        {/* -------------------------------------------------- */}
         {activeTab === 'student' && (
           <form onSubmit={handleStudentSubmit}>
             <p style={{ fontSize: '0.875rem', color: 'var(--text-secondary)', marginBottom: '1.25rem' }}>
-              Only registered KEC students can participate.
+              Only registered KEC students can participate in voting.
             </p>
             
             <div className="form-group">
-              <label htmlFor="student-email" style={{ fontWeight: '500' }}>College Email or Roll ID</label>
+              <label htmlFor="student-email" style={{ fontWeight: '500' }}>
+                Roll Number or College Email
+              </label>
               <input
                 type="text"
                 id="student-email"
                 className="form-control"
-                placeholder="23f41a0568 or student@kec.ac.in"
-                value={studentEmail}
-                onChange={(e) => setStudentEmail(e.target.value)}
+                placeholder="e.g. 23F41A0568 or student@kec.ac.in"
+                value={studentIdentifier}
+                onChange={(e) => setStudentIdentifier(e.target.value)}
                 disabled={isSubmitting}
                 required
               />
             </div>
             
             <div className="form-group" style={{ marginTop: '1rem' }}>
-              <label htmlFor="access-code" style={{ fontWeight: '500' }}>Election Access Code</label>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                <label htmlFor="access-code" style={{ fontWeight: '500', marginBottom: '0.375rem' }}>
+                  Election Access Code
+                </label>
+                <span style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>Sent via Email</span>
+              </div>
               <input
                 type="text"
                 id="access-code"
@@ -245,12 +384,183 @@ export const Landing: React.FC<LandingProps> = ({
               style={{ width: '100%', marginTop: '1.5rem', padding: '0.75rem', fontSize: '1rem' }}
               disabled={isSubmitting}
             >
-              {isSubmitting ? 'Verifying...' : 'Continue'}
+              {isSubmitting ? 'Verifying Credentials...' : 'Proceed to Vote'}
             </button>
           </form>
         )}
 
-        {/* Admin Portal Form */}
+        {/* -------------------------------------------------- */}
+        {/* TAB 2: Real-Time Live Vote Monitor (No Login)      */}
+        {/* -------------------------------------------------- */}
+        {activeTab === 'monitor' && (
+          <div className="live-monitor-container">
+            <div className="live-monitor-header">
+              <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+                <span className="live-badge-pill">
+                  <span className="live-dot"></span> LIVE TALLY
+                </span>
+                <span style={{ fontSize: '0.75rem', color: 'var(--text-secondary)' }}>
+                  {lastRefreshedAt ? `Updated ${lastRefreshedAt}` : 'Real-time sync'}
+                </span>
+              </div>
+
+              <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+                <button
+                  type="button"
+                  onClick={() => setAutoRefresh(!autoRefresh)}
+                  className="btn btn-secondary"
+                  style={{
+                    padding: '0.25rem 0.5rem',
+                    fontSize: '0.75rem',
+                    borderRadius: 'var(--border-radius-sm)',
+                    backgroundColor: autoRefresh ? '#ecfdf5' : 'transparent',
+                    borderColor: autoRefresh ? '#a7f3d0' : 'var(--border-color)',
+                    color: autoRefresh ? '#047857' : 'var(--text-secondary)'
+                  }}
+                  title={autoRefresh ? 'Auto-refresh active (4s)' : 'Auto-refresh paused'}
+                >
+                  {autoRefresh ? '⚡ Auto-Sync ON' : '⏸️ Auto-Sync OFF'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => fetchLiveResults(true)}
+                  className="btn btn-secondary"
+                  style={{
+                    padding: '0.25rem 0.6rem',
+                    fontSize: '0.75rem',
+                    borderRadius: 'var(--border-radius-sm)'
+                  }}
+                  disabled={liveLoading}
+                >
+                  {liveLoading ? '🔄 Syncing...' : '🔄 Refresh'}
+                </button>
+              </div>
+            </div>
+
+            {/* Quick Metrics Strip */}
+            <div className="live-metrics-grid">
+              <div className="live-metric-card">
+                <div className="live-metric-val">{liveData?.totalVotes ?? 0}</div>
+                <div className="live-metric-label">Votes Cast</div>
+              </div>
+              <div className="live-metric-card">
+                <div className="live-metric-val" style={{ color: 'var(--accent-color)' }}>
+                  {liveData?.turnoutPercentage ?? 0}%
+                </div>
+                <div className="live-metric-label">Turnout Rate</div>
+              </div>
+              <div className="live-metric-card">
+                <div className="live-metric-val">{liveData?.totalEligible ?? 0}</div>
+                <div className="live-metric-label">Eligible Voters</div>
+              </div>
+            </div>
+
+            {/* Candidates Live Standings */}
+            <div style={{ textAlign: 'left', marginBottom: '0.75rem' }}>
+              <h4 style={{ fontSize: '0.9375rem', fontWeight: 700, color: 'var(--text-primary)' }}>
+                Candidate Standings
+              </h4>
+            </div>
+
+            {liveData && liveData.candidates && liveData.candidates.length > 0 ? (
+              <div className="live-candidate-list">
+                {liveData.candidates.map((cand, idx) => {
+                  const isTopLeader = idx === 0 && cand.vote_count > 0;
+                  const isNota = cand.student_id === 'NOTA';
+
+                  return (
+                    <div 
+                      key={cand.id} 
+                      className={`live-candidate-card ${isTopLeader ? 'is-leader' : ''}`}
+                    >
+                      <div className="live-candidate-top">
+                        <div className="live-candidate-info">
+                          <span className={`live-rank-badge ${idx === 0 ? 'rank-1' : ''}`}>
+                            {idx === 0 ? '👑' : `#${idx + 1}`}
+                          </span>
+
+                          {cand.photo_url ? (
+                            <img src={cand.photo_url} alt={cand.name} className="live-avatar" />
+                          ) : (
+                            <div className="live-avatar" style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: '1.25rem' }}>
+                              {isNota ? '⚪' : '👤'}
+                            </div>
+                          )}
+
+                          <div className="live-name-group">
+                            <div className="live-cand-name">
+                              <span>{cand.name}</span>
+                              {isTopLeader && (
+                                <span style={{
+                                  fontSize: '0.6875rem',
+                                  padding: '0.1rem 0.375rem',
+                                  backgroundColor: '#fef3c7',
+                                  color: '#b45309',
+                                  borderRadius: '9999px',
+                                  fontWeight: 700
+                                }}>
+                                  Leading
+                                </span>
+                              )}
+                            </div>
+                            <div className="live-cand-roll">
+                              {isNota ? 'Official Option' : `Roll ID: ${cand.student_id}`}
+                            </div>
+                          </div>
+                        </div>
+
+                        <div className="live-tally-pill">
+                          <div className="live-votes-count">
+                            {cand.vote_count} <span style={{ fontSize: '0.75rem', fontWeight: 500, color: 'var(--text-secondary)' }}>{cand.vote_count === 1 ? 'vote' : 'votes'}</span>
+                          </div>
+                          <div className="live-percentage-text">
+                            {cand.percentage}%
+                          </div>
+                        </div>
+                      </div>
+
+                      {/* Percentage Progress Bar */}
+                      <div className="live-bar-container">
+                        <div 
+                          className={`live-bar-progress ${isTopLeader ? 'leader-bar' : ''}`}
+                          style={{ width: `${Math.max(cand.percentage, 0)}%` }}
+                        ></div>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            ) : (
+              <div style={{ padding: '2rem 1rem', textAlign: 'center', color: 'var(--text-secondary)' }}>
+                {liveLoading ? 'Loading live tallies...' : 'No candidate tallies available yet.'}
+              </div>
+            )}
+
+            {/* Winner / Status Callout */}
+            {liveData?.winnerSummary && liveData.totalVotes > 0 && (
+              <div className="live-winner-callout">
+                <span style={{ fontSize: '1.125rem' }}>🏆</span>
+                <span>{liveData.winnerSummary}</span>
+              </div>
+            )}
+
+            {/* Switch to Vote button */}
+            <div style={{ marginTop: '1.5rem', textAlign: 'center' }}>
+              <button
+                type="button"
+                onClick={() => setActiveTab('student')}
+                className="btn btn-primary"
+                style={{ width: '100%', padding: '0.65rem' }}
+              >
+                🗳️ Cast Your Vote Now
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* -------------------------------------------------- */}
+        {/* TAB 3: Admin Portal Form                           */}
+        {/* -------------------------------------------------- */}
         {activeTab === 'admin' && (
           <form onSubmit={handleAdminSubmit}>
             <p style={{ fontSize: '0.875rem', color: 'var(--text-secondary)', marginBottom: '1.25rem' }}>
@@ -301,3 +611,4 @@ export const Landing: React.FC<LandingProps> = ({
 };
 
 export default Landing;
+

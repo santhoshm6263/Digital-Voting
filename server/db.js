@@ -153,9 +153,31 @@ export async function initializeDatabase() {
 // Student Operations
 export async function getStudentByEmail(email) {
     if (useMemoryDb) {
-        return memoryDb.students.find(s => s.college_email === email) || null;
+        return memoryDb.students.find(s => s.college_email.toLowerCase() === email.toLowerCase()) || null;
     }
-    const res = await pool.query('SELECT * FROM students WHERE college_email = $1', [email]);
+    const res = await pool.query('SELECT * FROM students WHERE LOWER(college_email) = LOWER($1)', [email]);
+    return res.rows[0] || null;
+}
+
+export async function getStudentByIdentifier(identifier) {
+    if (!identifier) return null;
+    const raw = identifier.trim();
+    const emailNorm = raw.includes('@') ? raw.toLowerCase() : `${raw.toLowerCase()}@kec.ac.in`;
+    const rollId = raw.toLowerCase();
+
+    if (useMemoryDb) {
+        return memoryDb.students.find(s => 
+            s.college_email.toLowerCase() === raw.toLowerCase() ||
+            s.college_email.toLowerCase() === emailNorm ||
+            s.student_id.toLowerCase() === rollId ||
+            s.student_id.toLowerCase() === raw.toLowerCase()
+        ) || null;
+    }
+
+    const res = await pool.query(
+        'SELECT * FROM students WHERE LOWER(college_email) = LOWER($1) OR LOWER(college_email) = LOWER($2) OR LOWER(student_id) = LOWER($3)',
+        [raw, emailNorm, rollId]
+    );
     return res.rows[0] || null;
 }
 
@@ -517,6 +539,20 @@ export async function adminGetStats() {
         turnoutPercentage,
         candidates: candidatesWithPct,
         winnerSummary
+    };
+}
+
+export async function getPublicLiveResults() {
+    const election = await getElectionStatus();
+    const stats = await adminGetStats();
+    return {
+        election: election || { title: 'KEC Class CR Election', status: 'open' },
+        totalEligible: stats.totalEligible,
+        totalVotes: stats.totalVotes,
+        turnoutPercentage: stats.turnoutPercentage,
+        candidates: stats.candidates,
+        winnerSummary: stats.winnerSummary,
+        lastUpdated: new Date().toISOString()
     };
 }
 

@@ -13,6 +13,7 @@ import {
     hashPassword, 
     verifyPassword, 
     generateAccessCode, 
+    normalizeAccessCode,
     hashAccessCode, 
     verifyAccessCode 
 } from './crypto-helper.js';
@@ -68,128 +69,60 @@ const voteLimiter = rateLimit({
 // Login brute-force protection
 const loginLimiter = rateLimit({
     windowMs: 15 * 60 * 1000, // 15 minutes
-    max: 10, // 10 login requests per 15 minutes
+    max: 20, // 20 login requests per 15 minutes
     message: { error: 'Too many login attempts. Please try again after 15 minutes.' }
 });
 
 app.use('/api/', apiLimiter);
 app.use('/api/vote', voteLimiter);
 
-// Auth Middlewares
-async function requireAuth(req, res, next) {
-    if (!req.session || !req.session.userId || !req.session.role) {
-        return res.status(401).json({ error: 'Unauthorized: Session expired or invalid. Please sign in again.' });
-    }
-    
+// ----------------------------------------------------
+// Public Endpoints (Accessible without login)
+// ----------------------------------------------------
+
+// Fetch public live vote counts and real-time statistics
+app.get('/api/public/live-results', async (req, res) => {
     try {
-        if (req.session.role === 'admin') {
-            const admin = await db.getAdminById(req.session.userId);
-            if (!admin) {
-                req.session = null;
-                return res.status(401).json({ error: 'Administrator profile no longer exists.' });
-            }
-            req.user = admin;
-        } else if (req.session.role === 'student') {
-            const student = await db.getStudentById(req.session.userId);
-            if (!student) {
-                req.session = null;
-                return res.status(401).json({ error: 'Student profile no longer exists.' });
-            }
-            req.user = student;
-        } else {
-            req.session = null;
-            return res.status(401).json({ error: 'Unauthorized: Invalid role.' });
-        }
-        next();
+        const liveData = await db.getPublicLiveResults();
+        res.json(liveData);
     } catch (err) {
-        console.error('Session validation error:', err);
-        res.status(500).json({ error: 'Internal Server Error during session validation.' });
+        console.error('Public live results error:', err);
+        res.status(500).json({ error: 'Failed to load public live results.' });
     }
-}
+});
 
-function requireAdmin(req, res, next) {
-    if (!req.session || req.session.role !== 'admin') {
-        return res.status(403).json({ error: 'Forbidden: Admin access only.' });
+// Fetch public election status and schedule
+app.get('/api/public/election', async (req, res) => {
+    try {
+        const election = await db.getElectionStatus();
+        res.json(election);
+    } catch (err) {
+        res.status(500).json({ error: 'Failed to retrieve election config.' });
     }
-    next();
-}
-
-// Helper to parse CSV text
-function parseCSV(text) {
-    const lines = text.split(/\r?\n/);
-    const results = [];
-    const headers = [];
-    
-    if (lines.length === 0) return [];
-    
-    // Parse header
-    const firstLine = lines[0].split(',');
-    for (let h of firstLine) {
-        headers.push(h.trim().toLowerCase());
-    }
-    
-    for (let i = 1; i < lines.length; i++) {
-        const line = lines[i].trim();
-        if (!line) continue;
-        
-        const values = [];
-        let current = '';
-        let inQuotes = false;
-        
-        for (let j = 0; j < line.length; j++) {
-            const char = line[j];
-            if (char === '"') {
-                inQuotes = !inQuotes;
-            } else if (char === ',' && !inQuotes) {
-                values.push(current.trim());
-                current = '';
-            } else {
-                current += char;
-            }
-        }
-        values.push(current.trim());
-        
-        const row = {};
-        headers.forEach((header, index) => {
-            row[header] = values[index] || '';
-        });
-        results.push(row);
-    }
-    return results;
-}
+});
 
 // ----------------------------------------------------
 // Authentication Endpoints
 // ----------------------------------------------------
 
-// Student Login
+// Student Login (accepts Roll Number or College Email + Access Code)
 app.post('/api/auth/student/login', loginLimiter, async (req, res) => {
     const { email, accessCode } = req.body;
     
     if (!email || !accessCode) {
-        return res.status(400).json({ error: 'College Email and Access Code are required.' });
-    }
-    
-    // Normalize email input
-    let normalizedEmail = email.trim().toLowerCase();
-    if (!normalizedEmail.includes('@')) {
-        normalizedEmail = `${normalizedEmail}@kec.ac.in`;
-    }
-    
-    if (!normalizedEmail.endsWith('@kec.ac.in')) {
-        return res.status(400).json({ error: 'Email must end with @kec.ac.in.' });
+        return res.status(400).json({ error: 'College Email / Roll ID and Access Code are required.' });
     }
     
     try {
-        const student = await db.getStudentByEmail(normalizedEmail);
+        const student = await db.getStudentByIdentifier(email.trim());
         if (!student) {
-            return res.status(401).json({ error: 'Invalid email or access code.' });
+            return res.status(401).json({ error: `No registered voter found with ID or Email "${email}". Please verify your credentials or contact administrator.` });
         }
         
-        // Verify access code
+        // Verify access code (supports format tolerance: uppercase, lowercase, spaces, with or without dashes)
         const isValid = verifyAccessCode(accessCode.trim(), student.access_code_hash);
         if (!isValid) {
-            return res.status(401).json({ error: 'Invalid email or access code.' });
+            return res.status(401).json({ error: 'Invalid Access Code. Please check the access code sent to your email or provided by your admin.' });
         }
         
         // Create secure session
@@ -310,12 +243,95 @@ app.get('/api/auth/config', (req, res) => {
     });
 });
 
+// Auth Middlewares
+async function requireAuth(req, res, next) {
+    if (!req.session || !req.session.userId || !req.session.role) {
+        return res.status(401).json({ error: 'Unauthorized: Session expired or invalid. Please sign in again.' });
+    }
+    
+    try {
+        if (req.session.role === 'admin') {
+            const admin = await db.getAdminById(req.session.userId);
+            if (!admin) {
+                req.session = null;
+                return res.status(401).json({ error: 'Administrator profile no longer exists.' });
+            }
+            req.user = admin;
+        } else if (req.session.role === 'student') {
+            const student = await db.getStudentById(req.session.userId);
+            if (!student) {
+                req.session = null;
+                return res.status(401).json({ error: 'Student profile no longer exists.' });
+            }
+            req.user = student;
+        } else {
+            req.session = null;
+            return res.status(401).json({ error: 'Unauthorized: Invalid role.' });
+        }
+        next();
+    } catch (err) {
+        console.error('Session validation error:', err);
+        res.status(500).json({ error: 'Internal Server Error during session validation.' });
+    }
+}
+
+function requireAdmin(req, res, next) {
+    if (!req.session || req.session.role !== 'admin') {
+        return res.status(403).json({ error: 'Forbidden: Admin access only.' });
+    }
+    next();
+}
+
+// Helper to parse CSV text
+function parseCSV(text) {
+    const lines = text.split(/\r?\n/);
+    const results = [];
+    const headers = [];
+    
+    if (lines.length === 0) return [];
+    
+    // Parse header
+    const firstLine = lines[0].split(',');
+    for (let h of firstLine) {
+        headers.push(h.trim().toLowerCase());
+    }
+    
+    for (let i = 1; i < lines.length; i++) {
+        const line = lines[i].trim();
+        if (!line) continue;
+        
+        const values = [];
+        let current = '';
+        let inQuotes = false;
+        
+        for (let j = 0; j < line.length; j++) {
+            const char = line[j];
+            if (char === '"') {
+                inQuotes = !inQuotes;
+            } else if (char === ',' && !inQuotes) {
+                values.push(current.trim());
+                current = '';
+            } else {
+                current += char;
+            }
+        }
+        values.push(current.trim());
+        
+        const row = {};
+        headers.forEach((header, index) => {
+            row[header] = values[index] || '';
+        });
+        results.push(row);
+    }
+    return results;
+}
+
 // ----------------------------------------------------
 // Student Voting Endpoints
 // ----------------------------------------------------
 
-// Fetch election status
-app.get('/api/election', requireAuth, async (req, res) => {
+// Fetch election status (public access for countdown & scheduling)
+app.get('/api/election', async (req, res) => {
     try {
         const election = await db.getElectionStatus();
         res.json(election);

@@ -28,12 +28,37 @@ export function generateAccessCode() {
     return `KEC-${part1}-${part2}`;
 }
 
-// Hash an access code using SHA-256 (safe for random high-entropy strings)
-export function hashAccessCode(code) {
-    return crypto.createHash('sha256').update(code).digest('hex');
+// Normalize access code format (tolerant of lowercase, extra spaces, missing dashes, missing KEC prefix)
+export function normalizeAccessCode(code) {
+    if (!code || typeof code !== 'string') return '';
+    const clean = code.trim().toUpperCase().replace(/[\s\-_]/g, '');
+    const core = clean.startsWith('KEC') ? clean.substring(3) : clean;
+    if (core.length === 8) {
+        return `KEC-${core.substring(0, 4)}-${core.substring(4, 8)}`;
+    }
+    return clean.startsWith('KEC-') ? clean : `KEC-${core}`;
 }
 
-// Verify access code hash
-export function verifyAccessCode(code, storedHash) {
-    return hashAccessCode(code) === storedHash;
+// Hash an access code using SHA-256 (with normalized input)
+export function hashAccessCode(code) {
+    const normalized = normalizeAccessCode(code);
+    return crypto.createHash('sha256').update(normalized).digest('hex');
 }
+
+// Verify access code hash (tolerant of casing, spacing, format variations, and backward compatibility)
+export function verifyAccessCode(code, storedHash) {
+    if (!code || !storedHash) return false;
+    const normalized = normalizeAccessCode(code);
+    const normalizedHash = crypto.createHash('sha256').update(normalized).digest('hex');
+    if (normalizedHash === storedHash) return true;
+
+    // Fallback checks for legacy hashes created without normalization
+    const exactHash = crypto.createHash('sha256').update(code.trim()).digest('hex');
+    if (exactHash === storedHash) return true;
+
+    const upperHash = crypto.createHash('sha256').update(code.trim().toUpperCase()).digest('hex');
+    if (upperHash === storedHash) return true;
+
+    return false;
+}
+
