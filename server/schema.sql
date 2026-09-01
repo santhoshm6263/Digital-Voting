@@ -1,13 +1,5 @@
 -- PostgreSQL Schema for College Class Representative (CR) Digital Voting System
 
--- Drop old tables if they exist to clean the environment
-DROP TABLE IF EXISTS audit_logs CASCADE;
-DROP TABLE IF EXISTS votes CASCADE;
-DROP TABLE IF EXISTS candidates CASCADE;
-DROP TABLE IF EXISTS election CASCADE;
-DROP TABLE IF EXISTS admins CASCADE;
-DROP TABLE IF EXISTS students CASCADE;
-
 -- Create Students table
 CREATE TABLE IF NOT EXISTS students (
     id SERIAL PRIMARY KEY,

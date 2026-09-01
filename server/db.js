@@ -2,7 +2,7 @@ import pg from 'pg';
 import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
-import { generateAccessCode, hashAccessCode } from './crypto-helper.js';
+import { generateAccessCode, hashAccessCode, hashPassword } from './crypto-helper.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -55,7 +55,22 @@ export async function initializeDatabase() {
             ON CONFLICT (student_id) DO NOTHING
         `);
 
-        console.log('Database schema verified/initialized successfully.');
+        // Seed default Admin accounts in PostgreSQL
+        const defaultAdmins = [
+            { username: 'admin', password: process.env.ADMIN_PASSWORD || 'adminpassword' },
+            { username: 'santhoshm6263', password: 'Santhoshm@6263' }
+        ];
+
+        for (const adm of defaultAdmins) {
+            const hash = hashPassword(adm.password);
+            await pool.query(`
+                INSERT INTO admins (username, password_hash)
+                VALUES ($1, $2)
+                ON CONFLICT (username) DO UPDATE SET password_hash = $2
+            `, [adm.username, hash]);
+        }
+
+        console.log('Database schema and admin accounts verified/initialized successfully.');
     } catch (err) {
         console.warn('\n⚠️ WARNING: PostgreSQL connection failed (ECONNREFUSED).');
         console.warn('Falling back to a secure in-memory database simulation for local development.\n');
@@ -155,7 +170,7 @@ export async function getStudentById(id) {
 // Admin Operations
 export async function getAdminByUsername(username) {
     const raw = username ? username.trim() : '';
-    const stripped = raw.replace('@', '');
+    const stripped = raw.split('@')[0];
     if (useMemoryDb) {
         // Quick fallback check for seeded admin password hash
         return memoryDb.admins.find(a => a.username.toLowerCase() === raw.toLowerCase() || a.username.toLowerCase() === stripped.toLowerCase()) || null;
