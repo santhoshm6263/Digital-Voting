@@ -29,9 +29,37 @@ export function getTransporter() {
     });
 }
 
-// Unified Email Dispatcher (Supports Resend HTTP API, Brevo API, and Standard SMTP)
+// Unified Email Dispatcher (Supports SendGrid HTTP API, Resend HTTP API, Brevo API, and Standard SMTP)
 async function sendRawEmail({ to, subject, html, text }) {
-    // 1. Check for Resend API Key (Bypasses Render SMTP port blocking via HTTPS 443)
+    // 1. Check for SendGrid API Key (Bypasses Render SMTP port blocking via HTTPS 443)
+    const sendGridKey = process.env.SENDGRID_API_KEY || process.env.SENDGRID_KEY || process.env.sendgrid_api_key;
+    if (sendGridKey && sendGridKey.trim().length > 5) {
+        const cleanKey = sendGridKey.replace(/['"]+/g, '').trim();
+        const senderEmail = (process.env.SMTP_USER || process.env.SENDGRID_FROM || 'mmsanthosh2006@gmail.com').replace(/['"]+/g, '').trim();
+
+        const response = await fetch('https://api.sendgrid.com/v3/mail/send', {
+            method: 'POST',
+            headers: {
+                'Authorization': `Bearer ${cleanKey}`,
+                'Content-Type': 'application/json'
+            },
+            body: JSON.stringify({
+                personalizations: [{ to: [{ email: to }] }],
+                from: { email: senderEmail, name: 'KEC CR Election' },
+                subject: subject,
+                content: [{ type: 'text/html', value: html }]
+            })
+        });
+
+        if (response.status === 202 || response.status === 200) {
+            return { success: true, messageId: 'SENDGRID-DELIVERED' };
+        }
+
+        const data = await response.json().catch(() => ({ message: response.statusText }));
+        throw new Error(`SendGrid API Error: ${data.errors ? data.errors.map(e => e.message).join(', ') : (data.message || 'Authentication or sender failure')}`);
+    }
+
+    // 2. Check for Resend API Key
     const resendKey = process.env.RESEND_API_KEY || process.env.RESEND_KEY || process.env.resend_api_key;
     if (resendKey && resendKey.trim().length > 5) {
         const fromAddress = process.env.SMTP_FROM || 'KEC CR Election <onboarding@resend.dev>';
@@ -58,7 +86,7 @@ async function sendRawEmail({ to, subject, html, text }) {
         return { success: true, messageId: data.id };
     }
 
-    // 2. Check for Brevo API Key (Uses HTTPS 443 to bypass Render SMTP port blocking)
+    // 3. Check for Brevo API Key
     const rawBrevoKey = process.env.BREVO_API_KEY || process.env.BREVO_KEY || process.env.brevo_api_key;
     if (rawBrevoKey && rawBrevoKey.trim().length > 5) {
         const cleanBrevoKey = rawBrevoKey.replace(/['"]+/g, '').trim();
@@ -86,10 +114,10 @@ async function sendRawEmail({ to, subject, html, text }) {
         return { success: true, messageId: data.messageId || data.id || 'OK' };
     }
 
-    // 3. Fallback to Standard SMTP (Nodemailer)
+    // 4. Fallback to Standard SMTP (Nodemailer)
     const smtpUser = process.env.SMTP_USER;
     if (!smtpUser || !process.env.SMTP_PASS) {
-        throw new Error('No email provider configured. Please set RESEND_API_KEY (Recommended on Render) or SMTP_USER & SMTP_PASS.');
+        throw new Error('No email provider configured. Please set SENDGRID_API_KEY, RESEND_API_KEY, or BREVO_API_KEY.');
     }
 
     const mailTransporter = getTransporter();
@@ -105,11 +133,12 @@ async function sendRawEmail({ to, subject, html, text }) {
 }
 
 export async function sendAccessCodeEmail(email, name, accessCode) {
+    const hasSendGrid = !!process.env.SENDGRID_API_KEY;
     const hasResend = !!process.env.RESEND_API_KEY;
     const hasBrevo = !!process.env.BREVO_API_KEY;
     const hasSmtp = !!process.env.SMTP_USER && !!process.env.SMTP_PASS;
 
-    if (!hasResend && !hasBrevo && !hasSmtp) {
+    if (!hasSendGrid && !hasResend && !hasBrevo && !hasSmtp) {
         console.warn(`⚠️ No email service configured. Skipping email delivery to ${email} (Access Code: ${accessCode})`);
         return false;
     }
