@@ -59,14 +59,17 @@ async function sendRawEmail({ to, subject, html, text }) {
     }
 
     // 2. Check for Brevo API Key
-    const brevoKey = process.env.BREVO_API_KEY;
-    if (brevoKey) {
-        const senderEmail = process.env.SMTP_USER || 'noreply@kec.ac.in';
+    const rawBrevoKey = process.env.BREVO_API_KEY;
+    if (rawBrevoKey) {
+        const cleanBrevoKey = rawBrevoKey.replace(/['"]+/g, '').trim();
+        const senderEmail = (process.env.SMTP_USER || 'mmsanthosh2006@gmail.com').replace(/['"]+/g, '').trim();
+        
         const response = await fetch('https://api.brevo.com/v3/smtp/email', {
             method: 'POST',
             headers: {
-                'api-key': brevoKey.trim(),
-                'Content-Type': 'application/json'
+                'accept': 'application/json',
+                'api-key': cleanBrevoKey,
+                'content-type': 'application/json'
             },
             body: JSON.stringify({
                 sender: { name: 'KEC CR Election', email: senderEmail },
