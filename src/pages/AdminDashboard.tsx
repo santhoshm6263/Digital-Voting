@@ -102,6 +102,64 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onLogout }) => {
   const [isSendingTestEmail, setIsSendingTestEmail] = useState(false);
   const [testEmailResult, setTestEmailResult] = useState<{ success: boolean; message: string } | null>(null);
 
+  // Email Custom Message & Dispatch Modal State
+  const [isEmailModalOpen, setIsEmailModalOpen] = useState(false);
+  const [emailSubject, setEmailSubject] = useState('Your Voting Access Code - Class CR Election');
+  const [emailMessage, setEmailMessage] = useState('Voting is now officially open for the Class Representative (CR) Election!\n\nPlease use your private access code below to log in and submit your ballot.');
+  const [emailTargetAudience, setEmailTargetAudience] = useState<'all' | 'unvoted'>('all');
+  const [isDispatchingEmails, setIsDispatchingEmails] = useState(false);
+  const [showEmailPreview, setShowEmailPreview] = useState(false);
+
+  const handleSendCustomEmailBlast = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!emailSubject.trim()) {
+      setAlertMsg({ type: 'error', text: 'Email subject cannot be empty.' });
+      return;
+    }
+
+    const unvotedCount = students.filter(s => !s.has_voted).length;
+    const targetCount = emailTargetAudience === 'unvoted' ? unvotedCount : students.length;
+
+    if (targetCount === 0) {
+      setAlertMsg({ type: 'error', text: 'No matching students found for the selected audience.' });
+      return;
+    }
+
+    if (!window.confirm(`Are you sure you want to generate access codes and send emails with your custom message to ${targetCount} voter(s)?`)) {
+      return;
+    }
+
+    setIsDispatchingEmails(true);
+    setAlertMsg(null);
+    try {
+      const res = await fetch('/api/admin/students/generate-codes', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          customSubject: emailSubject.trim(),
+          customMessage: emailMessage.trim(),
+          targetAudience: emailTargetAudience
+        })
+      });
+
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Failed to dispatch emails.');
+
+      setRecentGeneratedCodes(data.students);
+      setAlertMsg({
+        type: 'success',
+        text: `Successfully dispatched custom emails with access codes to ${data.count} voters!`
+      });
+      setIsEmailModalOpen(false);
+      setIsCodesModalOpen(true);
+      loadDashboardData();
+    } catch (err: any) {
+      setAlertMsg({ type: 'error', text: err.message });
+    } finally {
+      setIsDispatchingEmails(false);
+    }
+  };
+
   const handleSendTestEmail = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!testEmailAddress.trim()) {
@@ -194,10 +252,49 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onLogout }) => {
     setIsCandidateModalOpen(true);
   };
 
+  const handleQuickAddNota = async () => {
+    const existingNota = stats?.candidates.find(c => c.student_id === 'NOTA' || c.name.toUpperCase() === 'NOTA');
+    if (existingNota) {
+      setAlertMsg({ type: 'error', text: 'NOTA option is already registered in this election.' });
+      return;
+    }
+
+    try {
+      const res = await fetch('/api/admin/candidates', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          name: 'NOTA',
+          studentId: 'NOTA',
+          photoUrl: 'https://images.unsplash.com/photo-1540910419892-4a36d2c3266c?w=400&auto=format&fit=crop&q=80',
+          manifesto: 'None of the Above (NOTA) - Reject all candidate nominations.'
+        })
+      });
+
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Failed to add NOTA option.');
+
+      setAlertMsg({ type: 'success', text: 'Official NOTA (None of the Above) ballot option added successfully!' });
+      loadDashboardData();
+    } catch (err: any) {
+      setAlertMsg({ type: 'error', text: err.message });
+    }
+  };
+
   const handleCandidateSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!candName || !candRoll || !candPhoto || !candManifesto) {
-      setAlertMsg({ type: 'error', text: 'All candidate fields are required.' });
+    if (!candName.trim()) {
+      setAlertMsg({ type: 'error', text: 'Candidate name is required.' });
+      return;
+    }
+
+    const isNota = candName.trim().toUpperCase() === 'NOTA' || candName.trim().toLowerCase().includes('none of the above');
+    const finalRoll = candRoll.trim() || (isNota ? 'NOTA' : '');
+    const finalPhoto = candPhoto.trim() || (isNota ? 'https://images.unsplash.com/photo-1540910419892-4a36d2c3266c?w=400&auto=format&fit=crop&q=80' : 'https://images.unsplash.com/photo-1535713875002-d1d0cf377fde?auto=format&fit=crop&w=300&q=80');
+    const finalManifesto = candManifesto.trim() || (isNota ? 'None of the Above (NOTA) - Reject all candidate nominations.' : 'Candidate for Class Representative');
+
+    if (!finalRoll) {
+      setAlertMsg({ type: 'error', text: 'Roll Number / Student ID is required.' });
       return;
     }
 
@@ -211,10 +308,10 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onLogout }) => {
         method,
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          name: candName,
-          studentId: candRoll,
-          photoUrl: candPhoto,
-          manifesto: candManifesto
+          name: candName.trim(),
+          studentId: finalRoll,
+          photoUrl: finalPhoto,
+          manifesto: finalManifesto
         })
       });
 
@@ -343,34 +440,6 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onLogout }) => {
     reader.readAsText(file);
   };
 
-  // Access codes regeneration for all students
-  const handleGenerateAllCodes = async () => {
-    if (!window.confirm('WARNING: This will generate NEW access codes for ALL students. Old codes will be invalidated. Do you want to proceed?')) {
-      return;
-    }
-
-    setRosterLoading(true);
-    setAlertMsg(null);
-    try {
-      const res = await fetch('/api/admin/students/generate-codes', {
-        method: 'POST'
-      });
-
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Failed to generate access codes.');
-
-      setRecentGeneratedCodes(data.students);
-      setAlertMsg({
-        type: 'success',
-        text: `Successfully generated new access codes for ${data.count} students!`
-      });
-      setIsCodesModalOpen(true);
-    } catch (err: any) {
-      setAlertMsg({ type: 'error', text: err.message });
-    } finally {
-      setRosterLoading(false);
-    }
-  };
 
   const handleClearRoster = async () => {
     if (!window.confirm('WARNING: This will permanently delete ALL students and ALL votes cast in this election. This action cannot be undone! Do you want to proceed?')) {
@@ -728,10 +797,25 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onLogout }) => {
       {activeSection === 'candidates' && (
         <div className="admin-card">
           <div className="admin-card-header">
-            <h3>Registered Candidates ({stats?.candidates.length || 0})</h3>
-            <button onClick={openAddCandidateModal} className="btn btn-primary" style={{ padding: '0.5rem 1rem', fontSize: '0.875rem' }}>
-              + Add Candidate
-            </button>
+            <div>
+              <h3 style={{ margin: 0 }}>Registered Candidates ({stats?.candidates.length || 0})</h3>
+              <p style={{ fontSize: '0.8125rem', color: 'var(--text-secondary)', margin: '0.25rem 0 0 0' }}>
+                Add class representative candidates or add the official NOTA ballot option.
+              </p>
+            </div>
+            <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
+              <button 
+                onClick={handleQuickAddNota} 
+                className="btn btn-secondary" 
+                style={{ padding: '0.5rem 0.875rem', fontSize: '0.875rem' }}
+                title="Instantly add None of the Above option without asking for roll number"
+              >
+                🚫 Quick Add NOTA
+              </button>
+              <button onClick={openAddCandidateModal} className="btn btn-primary" style={{ padding: '0.5rem 1rem', fontSize: '0.875rem' }}>
+                + Add Candidate
+              </button>
+            </div>
           </div>
 
           <div className="admin-candidate-list" style={{ marginTop: '1rem' }}>
@@ -782,12 +866,12 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onLogout }) => {
               </p>
             </div>
             
-            <div style={{ display: 'flex', gap: '0.75rem', alignItems: 'center' }}>
+            <div style={{ display: 'flex', gap: '0.75rem', alignItems: 'center', flexWrap: 'wrap' }}>
               <button 
                 onClick={handleClearRoster} 
                 className="btn btn-danger" 
                 disabled={rosterLoading || students.length === 0}
-                style={{ padding: '0.5rem 1rem', fontSize: '0.875rem' }}
+                style={{ padding: '0.5rem 0.875rem', fontSize: '0.875rem' }}
               >
                 🗑️ Clear Roster
               </button>
@@ -796,18 +880,19 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onLogout }) => {
                 onClick={() => setIsSlipsModalOpen(true)} 
                 className="btn btn-secondary" 
                 disabled={students.length === 0}
-                style={{ padding: '0.5rem 1rem', fontSize: '0.875rem' }}
+                style={{ padding: '0.5rem 0.875rem', fontSize: '0.875rem' }}
               >
                 🖨️ Print Voter Slips
               </button>
 
               <button 
-                onClick={handleGenerateAllCodes} 
-                className="btn btn-secondary" 
-                disabled={rosterLoading || students.length === 0}
-                style={{ padding: '0.5rem 1rem', fontSize: '0.875rem' }}
+                onClick={() => setIsEmailModalOpen(true)} 
+                className="btn btn-primary" 
+                disabled={rosterLoading || students.length === 0 || isDispatchingEmails}
+                style={{ padding: '0.5rem 1rem', fontSize: '0.875rem', backgroundColor: '#2563eb' }}
+                title="Customize message and send access codes via email"
               >
-                🔑 Regenerate All Access Codes
+                ✉️ Email Codes to Voters
               </button>
               
               <label className="btn btn-primary" style={{ padding: '0.5rem 1rem', fontSize: '0.875rem', cursor: 'pointer', margin: 0 }}>
@@ -872,7 +957,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onLogout }) => {
                   <tr>
                     <th>Roll ID</th>
                     <th>Student Name</th>
-                    <th>College Email</th>
+                    <th>Email Address</th>
                     <th>Status</th>
                     <th>Created At</th>
                     <th style={{ textAlign: 'right' }}>Actions</th>
@@ -1027,33 +1112,72 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onLogout }) => {
       >
         <form onSubmit={handleCandidateSubmit}>
           <div className="form-group">
-            <label htmlFor="cand-name">Candidate Name</label>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.375rem' }}>
+              <label htmlFor="cand-name" style={{ margin: 0 }}>Candidate Name</label>
+              {!editingCandidate && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setCandName('NOTA');
+                    setCandRoll('NOTA');
+                    setCandPhoto('https://images.unsplash.com/photo-1540910419892-4a36d2c3266c?w=400&auto=format&fit=crop&q=80');
+                    setCandManifesto('None of the Above (NOTA) - Reject all candidate nominations.');
+                  }}
+                  style={{
+                    background: 'none',
+                    border: 'none',
+                    color: 'var(--accent-color)',
+                    fontSize: '0.8125rem',
+                    cursor: 'pointer',
+                    textDecoration: 'underline',
+                    padding: 0
+                  }}
+                >
+                  ⚡ Fill as NOTA
+                </button>
+              )}
+            </div>
             <input
               type="text"
               id="cand-name"
               className="form-control"
               value={candName}
-              onChange={(e) => setCandName(e.target.value)}
-              placeholder="e.g. Santhosh Kumar M"
+              onChange={(e) => {
+                const val = e.target.value;
+                setCandName(val);
+                if (val.trim().toUpperCase() === 'NOTA' && (!candRoll || candRoll === 'NOTA')) {
+                  setCandRoll('NOTA');
+                }
+              }}
+              placeholder="e.g. Santhosh Kumar M or NOTA"
               required
             />
           </div>
 
           <div className="form-group" style={{ marginTop: '1.5rem' }}>
-            <label htmlFor="cand-roll">Roll Number / Student ID</label>
+            <label htmlFor="cand-roll">
+              Roll Number / Student ID {candName.trim().toUpperCase() === 'NOTA' ? <span style={{ color: 'var(--accent-color)', fontSize: '0.8rem', fontWeight: 'normal' }}>(Optional for NOTA)</span> : ''}
+            </label>
             <input
               type="text"
               id="cand-roll"
               className="form-control"
               value={candRoll}
               onChange={(e) => setCandRoll(e.target.value)}
-              placeholder="e.g. 23F41A0568"
-              required
+              placeholder={candName.trim().toUpperCase() === 'NOTA' ? 'NOTA (Auto-assigned)' : 'e.g. 23F41A0568'}
+              required={candName.trim().toUpperCase() !== 'NOTA'}
             />
+            {candName.trim().toUpperCase() === 'NOTA' && (
+              <small style={{ color: 'var(--text-secondary)', display: 'block', marginTop: '0.375rem' }}>
+                ✓ No hall ticket or roll number required for NOTA. It will automatically default to "NOTA".
+              </small>
+            )}
           </div>
 
           <div className="form-group" style={{ marginTop: '1.5rem' }}>
-            <label htmlFor="cand-photo">Candidate Photo URL</label>
+            <label htmlFor="cand-photo">
+              Candidate Photo URL {candName.trim().toUpperCase() === 'NOTA' ? <span style={{ color: 'var(--text-muted)', fontSize: '0.8rem', fontWeight: 'normal' }}>(Optional for NOTA)</span> : ''}
+            </label>
             <input
               type="url"
               id="cand-photo"
@@ -1061,12 +1185,14 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onLogout }) => {
               value={candPhoto}
               onChange={(e) => setCandPhoto(e.target.value)}
               placeholder="https://example.com/photo.jpg"
-              required
+              required={candName.trim().toUpperCase() !== 'NOTA'}
             />
           </div>
 
           <div className="form-group" style={{ marginTop: '1.5rem' }}>
-            <label htmlFor="cand-manifesto">Election Manifesto / Vision Statement</label>
+            <label htmlFor="cand-manifesto">
+              Election Manifesto / Vision Statement {candName.trim().toUpperCase() === 'NOTA' ? <span style={{ color: 'var(--text-muted)', fontSize: '0.8rem', fontWeight: 'normal' }}>(Optional for NOTA)</span> : ''}
+            </label>
             <textarea
               id="cand-manifesto"
               className="form-control"
@@ -1074,7 +1200,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onLogout }) => {
               value={candManifesto}
               onChange={(e) => setCandManifesto(e.target.value)}
               placeholder="Brief summary of policies, promises, and student representations..."
-              required
+              required={candName.trim().toUpperCase() !== 'NOTA'}
             />
           </div>
 
@@ -1191,6 +1317,194 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onLogout }) => {
           </div>
         </Modal>
       )}
+
+      {/* Email Access Codes with Custom Message Modal */}
+      <Modal
+        isOpen={isEmailModalOpen}
+        title="Email Access Codes & Custom Instructions"
+        onClose={() => !isDispatchingEmails && setIsEmailModalOpen(false)}
+      >
+        <form onSubmit={handleSendCustomEmailBlast}>
+          <div style={{ marginBottom: '1.25rem' }}>
+            <label style={{ fontWeight: 600, display: 'block', marginBottom: '0.375rem' }}>
+              Select Recipient Audience
+            </label>
+            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0.75rem' }}>
+              <label style={{
+                display: 'flex',
+                alignItems: 'center',
+                gap: '0.5rem',
+                padding: '0.75rem',
+                border: `1px solid ${emailTargetAudience === 'all' ? 'var(--accent-color)' : 'var(--border-color)'}`,
+                borderRadius: '8px',
+                backgroundColor: emailTargetAudience === 'all' ? 'rgba(37, 99, 235, 0.05)' : 'transparent',
+                cursor: 'pointer'
+              }}>
+                <input
+                  type="radio"
+                  name="email-target"
+                  checked={emailTargetAudience === 'all'}
+                  onChange={() => setEmailTargetAudience('all')}
+                  disabled={isDispatchingEmails}
+                />
+                <div>
+                  <div style={{ fontWeight: 600, fontSize: '0.875rem' }}>All Registered Voters</div>
+                  <div style={{ fontSize: '0.75rem', color: 'var(--text-secondary)' }}>{students.length} students</div>
+                </div>
+              </label>
+
+              <label style={{
+                display: 'flex',
+                alignItems: 'center',
+                gap: '0.5rem',
+                padding: '0.75rem',
+                border: `1px solid ${emailTargetAudience === 'unvoted' ? 'var(--accent-color)' : 'var(--border-color)'}`,
+                borderRadius: '8px',
+                backgroundColor: emailTargetAudience === 'unvoted' ? 'rgba(37, 99, 235, 0.05)' : 'transparent',
+                cursor: 'pointer'
+              }}>
+                <input
+                  type="radio"
+                  name="email-target"
+                  checked={emailTargetAudience === 'unvoted'}
+                  onChange={() => setEmailTargetAudience('unvoted')}
+                  disabled={isDispatchingEmails}
+                />
+                <div>
+                  <div style={{ fontWeight: 600, fontSize: '0.875rem' }}>Unvoted Students Only</div>
+                  <div style={{ fontSize: '0.75rem', color: 'var(--text-secondary)' }}>{students.filter(s => !s.has_voted).length} students</div>
+                </div>
+              </label>
+            </div>
+          </div>
+
+          <div className="form-group" style={{ marginBottom: '1.25rem' }}>
+            <label htmlFor="email-subject">Email Subject</label>
+            <input
+              type="text"
+              id="email-subject"
+              className="form-control"
+              value={emailSubject}
+              onChange={(e) => setEmailSubject(e.target.value)}
+              placeholder="e.g. Your Voting Access Code - Class Representative Election"
+              required
+              disabled={isDispatchingEmails}
+            />
+          </div>
+
+          <div className="form-group" style={{ marginBottom: '1rem' }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.375rem' }}>
+              <label htmlFor="email-message" style={{ margin: 0 }}>Custom Instructions / Message Body</label>
+              <button
+                type="button"
+                onClick={() => setShowEmailPreview(!showEmailPreview)}
+                style={{
+                  background: 'none',
+                  border: 'none',
+                  color: 'var(--accent-color)',
+                  fontSize: '0.8125rem',
+                  cursor: 'pointer',
+                  fontWeight: 600,
+                  padding: 0
+                }}
+              >
+                {showEmailPreview ? '✏️ Edit Mode' : '👁️ Preview Email'}
+              </button>
+            </div>
+            
+            {!showEmailPreview ? (
+              <>
+                <textarea
+                  id="email-message"
+                  className="form-control"
+                  style={{ minHeight: '130px', resize: 'vertical', fontSize: '0.875rem' }}
+                  value={emailMessage}
+                  onChange={(e) => setEmailMessage(e.target.value)}
+                  placeholder="Type instructions or guidelines for voters here..."
+                  disabled={isDispatchingEmails}
+                />
+
+                <div style={{ marginTop: '0.5rem', display: 'flex', gap: '0.375rem', flexWrap: 'wrap', alignItems: 'center' }}>
+                  <span style={{ fontSize: '0.75rem', color: 'var(--text-secondary)', fontWeight: 600 }}>Insert Tags:</span>
+                  {[
+                    { label: '{name}', desc: 'Student Name' },
+                    { label: '{code}', desc: 'Access Code' },
+                    { label: '{roll_id}', desc: 'Roll ID' },
+                    { label: '{election_title}', desc: 'Election Title' }
+                  ].map(tag => (
+                    <button
+                      key={tag.label}
+                      type="button"
+                      onClick={() => setEmailMessage(prev => `${prev} ${tag.label}`)}
+                      style={{
+                        padding: '0.2rem 0.5rem',
+                        fontSize: '0.75rem',
+                        backgroundColor: 'var(--bg-secondary)',
+                        border: '1px solid var(--border-color)',
+                        borderRadius: '4px',
+                        cursor: 'pointer',
+                        color: 'var(--text-primary)'
+                      }}
+                      title={`Insert ${tag.desc}`}
+                    >
+                      {tag.label}
+                    </button>
+                  ))}
+                </div>
+              </>
+            ) : (
+              <div style={{
+                border: '1px solid #e2e8f0',
+                borderRadius: '8px',
+                padding: '1rem',
+                backgroundColor: '#f8fafc',
+                fontSize: '0.875rem'
+              }}>
+                <div style={{ borderBottom: '1px solid #e2e8f0', paddingBottom: '0.5rem', marginBottom: '0.75rem' }}>
+                  <span style={{ color: '#64748b', fontSize: '0.75rem' }}>Subject Preview:</span>
+                  <div style={{ fontWeight: 700, color: '#1e293b' }}>
+                    {emailSubject.replace(/{name}/gi, 'Santhosh Kumar').replace(/{election_title}/gi, elecTitle || 'Class CR Election')}
+                  </div>
+                </div>
+
+                <div style={{ color: '#334155', marginBottom: '0.75rem', whiteSpace: 'pre-wrap', backgroundColor: '#f0fdf4', borderLeft: '4px solid #22c55e', padding: '0.75rem', borderRadius: '4px' }}>
+                  <strong style={{ fontSize: '0.75rem', textTransform: 'uppercase', color: '#14532d', display: 'block', marginBottom: '0.25rem' }}>Message Preview:</strong>
+                  {emailMessage.replace(/{name}/gi, 'Santhosh Kumar').replace(/{code}/gi, 'KEC-8F92-4X1B').replace(/{roll_id}/gi, '23F41A0568').replace(/{election_title}/gi, elecTitle || 'Class CR Election')}
+                </div>
+
+                <div style={{ background: '#ffffff', border: '1px dashed #93c5fd', borderRadius: '6px', padding: '0.75rem', textAlign: 'center' }}>
+                  <span style={{ fontSize: '0.75rem', color: '#64748b', display: 'block', textTransform: 'uppercase', fontWeight: 600 }}>Access Code Box</span>
+                  <code style={{ fontSize: '1.25rem', fontWeight: 800, color: '#1d4ed8', letterSpacing: '2px' }}>KEC-8F92-4X1B</code>
+                </div>
+              </div>
+            )}
+          </div>
+
+          <div style={{ backgroundColor: 'rgba(37, 99, 235, 0.05)', border: '1px solid #bfdbfe', borderRadius: '6px', padding: '0.75rem', marginBottom: '1.5rem', fontSize: '0.8125rem', color: '#1e40af' }}>
+            ℹ️ Sending this email will automatically generate unique, secure access codes for each voter and deliver them directly to their registered email address.
+          </div>
+
+          <div className="modal-actions" style={{ display: 'flex', gap: '0.75rem' }}>
+            <button
+              type="button"
+              onClick={() => setIsEmailModalOpen(false)}
+              className="btn btn-secondary"
+              disabled={isDispatchingEmails}
+              style={{ flex: 1 }}
+            >
+              Cancel
+            </button>
+            <button
+              type="submit"
+              className="btn btn-primary"
+              disabled={isDispatchingEmails || students.length === 0}
+              style={{ flex: 2, backgroundColor: '#2563eb' }}
+            >
+              {isDispatchingEmails ? '⏳ Sending Emails...' : `🚀 Send Emails (${emailTargetAudience === 'unvoted' ? students.filter(s => !s.has_voted).length : students.length} Voters)`}
+            </button>
+          </div>
+        </form>
+      </Modal>
 
       {/* Printable Voter Slips Modal */}
       <Modal

@@ -452,10 +452,36 @@ app.get('/api/admin/stats/export', requireAuth, requireAdmin, async (req, res) =
 
 // Create candidate
 app.post('/api/admin/candidates', requireAuth, requireAdmin, async (req, res) => {
-    const { name, studentId, photoUrl, manifesto } = req.body;
+    let { name, studentId, photoUrl, manifesto } = req.body;
 
-    if (!name || !studentId || !photoUrl || !manifesto) {
-        return res.status(400).json({ error: 'All candidate fields are required.' });
+    if (!name || !name.trim()) {
+        return res.status(400).json({ error: 'Candidate name is required.' });
+    }
+
+    const isNota = name.trim().toUpperCase() === 'NOTA' || name.trim().toLowerCase().includes('none of the above');
+
+    if (!studentId || !studentId.trim()) {
+        if (isNota) {
+            studentId = 'NOTA';
+        } else {
+            studentId = `CAND-${Date.now().toString().slice(-6)}`;
+        }
+    }
+
+    if (!photoUrl || !photoUrl.trim()) {
+        if (isNota) {
+            photoUrl = 'https://images.unsplash.com/photo-1540910419892-4a36d2c3266c?w=400&auto=format&fit=crop&q=80';
+        } else {
+            photoUrl = 'https://images.unsplash.com/photo-1535713875002-d1d0cf377fde?w=400&auto=format&fit=crop&q=80';
+        }
+    }
+
+    if (!manifesto || !manifesto.trim()) {
+        if (isNota) {
+            manifesto = 'None of the Above (NOTA) - Vote to decline all listed candidates.';
+        } else {
+            manifesto = 'Candidate for Class Representative';
+        }
     }
 
     try {
@@ -471,17 +497,43 @@ app.post('/api/admin/candidates', requireAuth, requireAdmin, async (req, res) =>
         if (err.message.includes('unique constraint') || err.message.includes('student_id')) {
             return res.status(400).json({ error: `A candidate with Roll Number "${studentId}" already exists.` });
         }
-        res.status(500).json({ error: 'Database error creating candidate.' });
+        res.status(500).json({ error: 'Database error creating candidate: ' + err.message });
     }
 });
 
 // Edit candidate
 app.put('/api/admin/candidates/:id', requireAuth, requireAdmin, async (req, res) => {
     const { id } = req.params;
-    const { name, studentId, photoUrl, manifesto } = req.body;
+    let { name, studentId, photoUrl, manifesto } = req.body;
 
-    if (!name || !studentId || !photoUrl || !manifesto) {
-        return res.status(400).json({ error: 'All candidate fields are required.' });
+    if (!name || !name.trim()) {
+        return res.status(400).json({ error: 'Candidate name is required.' });
+    }
+
+    const isNota = name.trim().toUpperCase() === 'NOTA' || name.trim().toLowerCase().includes('none of the above');
+
+    if (!studentId || !studentId.trim()) {
+        if (isNota) {
+            studentId = 'NOTA';
+        } else {
+            studentId = `CAND-${id}`;
+        }
+    }
+
+    if (!photoUrl || !photoUrl.trim()) {
+        if (isNota) {
+            photoUrl = 'https://images.unsplash.com/photo-1540910419892-4a36d2c3266c?w=400&auto=format&fit=crop&q=80';
+        } else {
+            photoUrl = 'https://images.unsplash.com/photo-1535713875002-d1d0cf377fde?w=400&auto=format&fit=crop&q=80';
+        }
+    }
+
+    if (!manifesto || !manifesto.trim()) {
+        if (isNota) {
+            manifesto = 'None of the Above (NOTA) - Vote to decline all listed candidates.';
+        } else {
+            manifesto = 'Candidate for Class Representative';
+        }
     }
 
     try {
@@ -498,7 +550,7 @@ app.put('/api/admin/candidates/:id', requireAuth, requireAdmin, async (req, res)
         if (err.message.includes('unique constraint') || err.message.includes('student_id')) {
             return res.status(400).json({ error: `A candidate with Roll Number "${studentId}" already exists.` });
         }
-        res.status(500).json({ error: 'Database error editing candidate.' });
+        res.status(500).json({ error: 'Database error editing candidate: ' + err.message });
     }
 });
 
@@ -596,10 +648,9 @@ app.post('/api/admin/students/import', requireAuth, requireAdmin, async (req, re
             continue;
         }
         
-        const emailLower = collegeEmail.toLowerCase();
-        
-        if (!emailLower.endsWith('@kec.ac.in')) {
-            errors.push(`Row ${rowNum}: Email "${collegeEmail}" must end with @kec.ac.in.`);
+        const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+        if (!emailRegex.test(emailLower)) {
+            errors.push(`Row ${rowNum}: Email "${collegeEmail}" is not a valid email address.`);
             continue;
         }
         
@@ -712,15 +763,25 @@ app.post('/api/admin/students/import', requireAuth, requireAdmin, async (req, re
     }
 });
 
-// Regenerate Access Codes for All Students (or all who haven't voted yet)
+// Regenerate Access Codes & Dispatch Custom Emails
 app.post('/api/admin/students/generate-codes', requireAuth, requireAdmin, async (req, res) => {
+    const { customSubject, customMessage, targetAudience = 'all' } = req.body || {};
+    const election = await db.getElectionStatus();
+    const electionTitle = election?.title || 'Class Representative (CR) Digital Voting';
+
     if (db.useMemoryDb) {
         try {
-            if (db.memoryDb.students.length === 0) {
-                throw new Error('There are no students in the database roster to generate codes for.');
+            let targetStudents = db.memoryDb.students;
+            if (targetAudience === 'unvoted') {
+                targetStudents = targetStudents.filter(s => !s.has_voted);
             }
+
+            if (targetStudents.length === 0) {
+                throw new Error(targetAudience === 'unvoted' ? 'All registered students have already voted!' : 'There are no students in the roster.');
+            }
+
             const generatedList = [];
-            for (const s of db.memoryDb.students) {
+            for (const s of targetStudents) {
                 const accessCode = generateAccessCode();
                 const accessCodeHash = hashAccessCode(accessCode);
                 s.access_code_hash = accessCodeHash;
@@ -732,10 +793,15 @@ app.post('/api/admin/students/generate-codes', requireAuth, requireAdmin, async 
                     access_code: accessCode
                 });
 
-                // Asynchronously send access code email in background
-                sendAccessCodeEmail(s.college_email, s.student_name, accessCode);
+                // Asynchronously send access code email in background with custom message
+                sendAccessCodeEmail(s.college_email, s.student_name, accessCode, {
+                    customSubject,
+                    customMessage,
+                    electionTitle,
+                    rollId: s.student_id
+                });
             }
-            await db.addAuditLog('GENERATE_ACCESS_CODES', req.session.userId, `Regenerated access codes for ${generatedList.length} students`);
+            await db.addAuditLog('GENERATE_ACCESS_CODES', req.session.userId, `Dispatched customized access codes for ${generatedList.length} students (${targetAudience})`);
             return res.json({ success: true, count: generatedList.length, students: generatedList });
         } catch (err) {
             console.error('Generate codes simulated error:', err);
@@ -747,19 +813,22 @@ app.post('/api/admin/students/generate-codes', requireAuth, requireAdmin, async 
     try {
         await client.query('BEGIN');
         
-        // Fetch all registered students
-        const studentsRes = await client.query('SELECT id, student_id, student_name, college_email, has_voted FROM students');
+        let query = 'SELECT id, student_id, student_name, college_email, has_voted FROM students';
+        if (targetAudience === 'unvoted') {
+            query += ' WHERE has_voted = FALSE';
+        }
+        query += ' ORDER BY student_id ASC';
+
+        const studentsRes = await client.query(query);
         const students = studentsRes.rows;
         
         if (students.length === 0) {
-            throw new Error('There are no students in the database roster to generate codes for.');
+            throw new Error(targetAudience === 'unvoted' ? 'All registered students have already voted!' : 'There are no students in the roster.');
         }
 
         const generatedList = [];
 
         for (const s of students) {
-            // Generating new codes for all, or we could only do it for those who haven't voted.
-            // Let's generate codes for all students. If they already voted, they won't be allowed to login or vote anyway.
             const accessCode = generateAccessCode();
             const accessCodeHash = hashAccessCode(accessCode);
 
@@ -775,12 +844,17 @@ app.post('/api/admin/students/generate-codes', requireAuth, requireAdmin, async 
                 access_code: accessCode
             });
 
-            // Asynchronously send access code email in background
-            sendAccessCodeEmail(s.college_email, s.student_name, accessCode);
+            // Asynchronously send access code email in background with custom message
+            sendAccessCodeEmail(s.college_email, s.student_name, accessCode, {
+                customSubject,
+                customMessage,
+                electionTitle,
+                rollId: s.student_id
+            });
         }
 
         await client.query('COMMIT');
-        await db.addAuditLog('GENERATE_ACCESS_CODES', req.session.userId, `Regenerated access codes for ${generatedList.length} students`);
+        await db.addAuditLog('GENERATE_ACCESS_CODES', req.session.userId, `Dispatched customized access codes for ${generatedList.length} students (${targetAudience})`);
 
         res.json({ success: true, count: generatedList.length, students: generatedList });
     } catch (err) {
@@ -795,10 +869,19 @@ app.post('/api/admin/students/generate-codes', requireAuth, requireAdmin, async 
 // Resend access code to a single student
 app.post('/api/admin/students/:id/resend-code', requireAuth, requireAdmin, async (req, res) => {
     const { id } = req.params;
+    const { customSubject, customMessage } = req.body || {};
+    const election = await db.getElectionStatus();
+    const electionTitle = election?.title || 'Class Representative (CR) Digital Voting';
+
     try {
         const studentData = await db.adminResendStudentCode(id, req.session.userId);
-        // Send email asynchronously in background
-        sendAccessCodeEmail(studentData.college_email, studentData.student_name, studentData.access_code);
+        // Send email asynchronously in background with custom content options
+        sendAccessCodeEmail(studentData.college_email, studentData.student_name, studentData.access_code, {
+            customSubject,
+            customMessage,
+            electionTitle,
+            rollId: studentData.student_id
+        });
         res.json({ success: true, student: studentData });
     } catch (err) {
         console.error('Resend single student code error:', err);

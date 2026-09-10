@@ -535,7 +535,11 @@ export async function adminGetStats() {
         const topVoteCount = candidatesWithPct[0].vote_count;
         const topCandidates = candidatesWithPct.filter(c => c.vote_count === topVoteCount);
         if (topCandidates.length === 1) {
-            winnerSummary = `Winner: ${topCandidates[0].name} with ${topVoteCount} votes (${topCandidates[0].percentage}%).`;
+            if (topCandidates[0].student_id === 'NOTA' || topCandidates[0].name.toUpperCase() === 'NOTA') {
+                winnerSummary = `Majority Vote: None of the Above (NOTA) received ${topVoteCount} votes (${topCandidates[0].percentage}%). Re-nomination suggested.`;
+            } else {
+                winnerSummary = `Winner: ${topCandidates[0].name} with ${topVoteCount} votes (${topCandidates[0].percentage}%).`;
+            }
         } else {
             const tieNames = topCandidates.map(c => c.name).join(', ');
             winnerSummary = `Tie between candidates: ${tieNames} with ${topVoteCount} votes each.`;

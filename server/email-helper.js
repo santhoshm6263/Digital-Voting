@@ -132,7 +132,7 @@ async function sendRawEmail({ to, subject, html, text }) {
     return { success: true, messageId: info.messageId };
 }
 
-export async function sendAccessCodeEmail(email, name, accessCode) {
+export async function sendAccessCodeEmail(email, name, accessCode, options = {}) {
     const hasSendGrid = !!process.env.SENDGRID_API_KEY;
     const hasResend = !!process.env.RESEND_API_KEY;
     const hasBrevo = !!process.env.BREVO_API_KEY;
@@ -143,22 +143,65 @@ export async function sendAccessCodeEmail(email, name, accessCode) {
         return false;
     }
 
+    const {
+        customSubject,
+        customMessage,
+        electionTitle = 'Class Representative (CR) Digital Voting',
+        rollId = ''
+    } = options;
+
+    const replacePlaceholders = (text) => {
+        if (!text) return '';
+        return text
+            .replace(/{name}/gi, name || 'Student')
+            .replace(/{code}/gi, accessCode)
+            .replace(/{email}/gi, email)
+            .replace(/{election_title}/gi, electionTitle)
+            .replace(/{roll_id}/gi, rollId || '');
+    };
+
+    const subject = customSubject && customSubject.trim()
+        ? replacePlaceholders(customSubject.trim())
+        : `Your Election Access Code - ${electionTitle}`;
+
+    const formattedCustomMsg = customMessage && customMessage.trim()
+        ? `<div style="background-color: #f0fdf4; border-left: 4px solid #22c55e; padding: 14px 18px; margin: 18px 0; border-radius: 6px; font-size: 14px; line-height: 1.6; color: #166534;">
+             <strong style="display: block; margin-bottom: 4px; color: #14532d; text-transform: uppercase; font-size: 11px; letter-spacing: 0.5px;">Message from Election Administrator:</strong>
+             ${replacePlaceholders(customMessage.trim()).replace(/\n/g, '<br/>')}
+           </div>`
+        : '';
+
     const html = `
-        <div style="font-family: Arial, sans-serif; padding: 20px; max-width: 600px; border: 1px solid #e0e0e0; border-radius: 8px; margin: 0 auto; color: #1e293b;">
-            <div style="text-align: center; border-bottom: 2px solid #3b82f6; padding-bottom: 15px; margin-bottom: 20px;">
-                <span style="background-color: #3b82f6; color: white; padding: 4px 10px; font-weight: bold; border-radius: 4px; font-size: 14px; text-transform: uppercase; letter-spacing: 1px;">KEC Portal</span>
-                <h2 style="color: #1e3a8a; margin: 10px 0 0 0; font-size: 22px;">Class CR Digital Voting</h2>
+        <div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; padding: 24px; max-width: 600px; border: 1px solid #e2e8f0; border-radius: 12px; margin: 0 auto; color: #0f172a; background-color: #ffffff;">
+            <div style="text-align: center; border-bottom: 2px solid #2563eb; padding-bottom: 16px; margin-bottom: 20px;">
+                <span style="background-color: #2563eb; color: #ffffff; padding: 4px 12px; font-weight: 700; border-radius: 9999px; font-size: 11px; text-transform: uppercase; letter-spacing: 1px; display: inline-block;">Official Election Portal</span>
+                <h2 style="color: #1e3a8a; margin: 10px 0 0 0; font-size: 22px; font-weight: 700;">${electionTitle}</h2>
             </div>
-            <p>Hello <strong>${name}</strong>,</p>
-            <p>You have been registered as an eligible voter in the upcoming Class Representative (CR) Election.</p>
-            <p>Below is your private, secure <strong>Election Access Code</strong>. Please keep this code confidential. You will need it to cast your vote:</p>
-            <div style="background-color: #f8fafc; border: 1px solid #e2e8f0; border-radius: 6px; padding: 20px; text-align: center; margin: 25px 0;">
-                <span style="font-size: 13px; font-weight: 600; color: #64748b; text-transform: uppercase; letter-spacing: 1px; display: block; margin-bottom: 8px;">Voter Access Code</span>
-                <code style="font-size: 28px; font-weight: 800; color: #2563eb; letter-spacing: 3px; font-family: monospace; background-color: #eff6ff; padding: 5px 15px; border-radius: 4px; border: 1px dashed #bfdbfe;">${accessCode}</code>
+            
+            <p style="font-size: 15px; line-height: 1.5; margin: 0 0 12px 0;">Hello <strong>${name}</strong>,</p>
+            <p style="font-size: 14px; line-height: 1.5; margin: 0 0 16px 0; color: #475569;">You have been registered as an eligible voter in the upcoming Class Representative election.</p>
+            
+            ${formattedCustomMsg}
+
+            <p style="font-size: 14px; margin: 16px 0 8px 0; color: #334155;">Below is your private, secure <strong>Election Access Code</strong>. Please keep this code confidential:</p>
+            
+            <div style="background-color: #f8fafc; border: 2px dashed #93c5fd; border-radius: 10px; padding: 18px; text-align: center; margin: 20px 0;">
+                <span style="font-size: 11px; font-weight: 700; color: #64748b; text-transform: uppercase; letter-spacing: 1.5px; display: block; margin-bottom: 8px;">Your Confidential Access Code</span>
+                <code style="font-size: 28px; font-weight: 800; color: #1d4ed8; letter-spacing: 3px; font-family: monospace; background-color: #eff6ff; padding: 6px 18px; border-radius: 6px; display: inline-block; border: 1px solid #bfdbfe;">${accessCode}</code>
             </div>
-            <p>To vote, navigate to the KEC CR Election portal page, enter your email/roll number and this code, then choose your candidate.</p>
-            <p style="font-size: 12px; color: #94a3b8; margin-top: 35px; border-top: 1px solid #f1f5f9; padding-top: 15px; text-align: center;">
-                This is an automated system message from the KEC CR Election server. Please do not reply.
+
+            <div style="background-color: #f8fafc; border-radius: 8px; padding: 14px; margin: 20px 0; font-size: 13px; color: #475569; border: 1px solid #e2e8f0;">
+                <strong style="color: #1e293b; font-size: 13px;">How to Cast Your Vote:</strong>
+                <ol style="margin: 6px 0 0 0; padding-left: 20px; line-height: 1.6;">
+                    <li>Open the voting portal page.</li>
+                    <li>Enter your Roll ID / Email: <strong style="color: #0f172a;">${rollId || email}</strong></li>
+                    <li>Enter your Access Code: <strong style="color: #1d4ed8;">${accessCode}</strong></li>
+                    <li>Select your preferred candidate (or NOTA) and submit your vote.</li>
+                </ol>
+            </div>
+
+            <p style="font-size: 12px; color: #94a3b8; margin-top: 28px; border-top: 1px solid #f1f5f9; padding-top: 14px; text-align: center; line-height: 1.4;">
+                This is an automated system notification from the Election Portal. Please do not reply.
             </p>
         </div>
     `;
@@ -166,7 +209,7 @@ export async function sendAccessCodeEmail(email, name, accessCode) {
     try {
         await sendRawEmail({
             to: email,
-            subject: 'Your KEC Class CR Election Access Code',
+            subject: subject,
             html: html
         });
         console.log(`✉️ Election Access Code email successfully sent to: ${email}`);

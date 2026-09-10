@@ -340,18 +340,18 @@ export const Landing: React.FC<LandingProps> = ({
         {activeTab === 'student' && (
           <form onSubmit={handleStudentSubmit}>
             <p style={{ fontSize: '0.875rem', color: 'var(--text-secondary)', marginBottom: '1.25rem' }}>
-              Only registered KEC students can participate in voting.
+              Enter your registered Roll ID or Email Address and Access Code to participate.
             </p>
             
             <div className="form-group">
               <label htmlFor="student-email" style={{ fontWeight: '500' }}>
-                Roll Number or College Email
+                Roll Number or Email Address
               </label>
               <input
                 type="text"
                 id="student-email"
                 className="form-control"
-                placeholder="e.g. 23F41A0568 or student@kec.ac.in"
+                placeholder="e.g. 23F41A0568 or voter@gmail.com / your-email"
                 value={studentIdentifier}
                 onChange={(e) => setStudentIdentifier(e.target.value)}
                 disabled={isSubmitting}
