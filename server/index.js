@@ -767,9 +767,6 @@ app.post('/api/admin/students/import', requireAuth, requireAdmin, async (req, re
                     college_email: s.college_email,
                     access_code: accessCode
                 });
-
-                // Asynchronously send access code email in background
-                sendAccessCodeEmail(s.college_email, s.student_name, accessCode);
             }
             await db.addAuditLog('IMPORT_STUDENTS', req.session.userId, `Imported roster of ${importedList.length} students`);
             return res.json({ success: true, count: importedList.length, students: importedList });
@@ -801,9 +798,6 @@ app.post('/api/admin/students/import', requireAuth, requireAdmin, async (req, re
                     college_email: s.college_email,
                     access_code: accessCode
                 });
-
-                // Asynchronously send access code email in background
-                sendAccessCodeEmail(s.college_email, s.student_name, accessCode);
             } catch (dbErr) {
                 if (dbErr.message.includes('unique constraint') || dbErr.message.includes('duplicate key')) {
                     throw new Error(`Duplicate entry conflict: Roll ID "${s.student_id}" or Email "${s.college_email}" is already registered in the system database.`);

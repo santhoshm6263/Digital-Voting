@@ -436,7 +436,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onLogout }) => {
         setRecentGeneratedCodes(data?.students || []);
         setAlertMsg({
           type: 'success',
-          text: `Successfully imported ${data?.count || 0} students! Click the download button below to save their access codes.`
+          text: `Successfully imported ${data?.count || 0} students! You can download access codes below or click "Email Codes to Voters" to dispatch emails.`
         });
         
         // Open codes modal to let the user copy/download
