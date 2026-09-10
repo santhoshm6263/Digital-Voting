@@ -34,6 +34,9 @@ app.set('trust proxy', 1);
 // Initialize database schema
 db.initializeDatabase();
 
+// Disable ETags to prevent empty 304 responses on dynamic API queries
+app.set('etag', false);
+
 // CORS setup (supports local dev and same-origin production)
 app.use(cors({
     origin: true,
@@ -42,6 +45,14 @@ app.use(cors({
 
 app.use(morgan('dev'));
 app.use(express.json());
+
+// Force no-store / no-cache for all /api routes
+app.use('/api', (req, res, next) => {
+    res.set('Cache-Control', 'no-store, no-cache, must-revalidate, private');
+    res.set('Pragma', 'no-cache');
+    res.set('Expires', '0');
+    next();
+});
 
 // Session setup: HTTP-only secure cookie
 app.use(cookieSession({

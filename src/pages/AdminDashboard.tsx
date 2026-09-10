@@ -59,6 +59,34 @@ interface AdminDashboardProps {
 
 type AdminSection = 'stats' | 'candidates' | 'roster' | 'logs';
 
+// Safe API fetcher with cache: 'no-store' and resilient JSON parsing
+async function safeFetchJson<T = any>(url: string, init?: RequestInit): Promise<T> {
+  const res = await fetch(url, {
+    ...init,
+    cache: 'no-store',
+    headers: {
+      'Accept': 'application/json',
+      ...(init?.headers || {})
+    }
+  });
+  
+  const text = await res.text();
+  let data: any = null;
+  if (text && text.trim()) {
+    try {
+      data = JSON.parse(text);
+    } catch (e) {
+      console.warn(`Non-JSON response from ${url}:`, text.slice(0, 100));
+    }
+  }
+
+  if (!res.ok) {
+    throw new Error(data?.error || `Request failed with status ${res.status}`);
+  }
+
+  return data as T;
+}
+
 export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onLogout }) => {
   const [activeSection, setActiveSection] = useState<AdminSection>('stats');
   const [stats, setStats] = useState<Stats | null>(null);
@@ -132,7 +160,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onLogout }) => {
     setIsDispatchingEmails(true);
     setAlertMsg(null);
     try {
-      const res = await fetch('/api/admin/students/generate-codes', {
+      const data = await safeFetchJson<{ success: boolean; count: number; students: GeneratedCode[] }>('/api/admin/students/generate-codes', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -141,9 +169,6 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onLogout }) => {
           targetAudience: emailTargetAudience
         })
       });
-
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Failed to dispatch emails.');
 
       setRecentGeneratedCodes(data.students);
       setAlertMsg({
@@ -169,15 +194,13 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onLogout }) => {
     setIsSendingTestEmail(true);
     setTestEmailResult(null);
     try {
-      const res = await fetch('/api/admin/test-email', {
+      const data = await safeFetchJson<{ message?: string }>('/api/admin/test-email', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ targetEmail: testEmailAddress.trim() })
       });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Failed to dispatch test email.');
-      setTestEmailResult({ success: true, message: data.message || 'Test email delivered successfully!' });
-      setAlertMsg({ type: 'success', text: data.message || 'Test email delivered successfully!' });
+      setTestEmailResult({ success: true, message: data?.message || 'Test email delivered successfully!' });
+      setAlertMsg({ type: 'success', text: data?.message || 'Test email delivered successfully!' });
     } catch (err: any) {
       setTestEmailResult({ success: false, message: err.message });
       setAlertMsg({ type: 'error', text: err.message });
@@ -190,37 +213,35 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onLogout }) => {
     setLoading(true);
     try {
       // 1. Fetch Election Info
-      const elecRes = await fetch('/api/election');
-      if (!elecRes.ok) throw new Error('Failed to load election setup.');
-      const elecData = await elecRes.json();
-      setElection(elecData);
-      setElecTitle(elecData.title);
-      setElecStatus(elecData.status);
-      if (elecData.end_time) {
-        const d = new Date(elecData.end_time);
-        const localIso = new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
-        setElecEndTime(localIso);
-      } else {
-        setElecEndTime('');
+      const elecData = await safeFetchJson<ElectionConfig>('/api/election').catch(() => null);
+      if (elecData) {
+        setElection(elecData);
+        setElecTitle(elecData.title);
+        setElecStatus(elecData.status);
+        if (elecData.end_time) {
+          const d = new Date(elecData.end_time);
+          const localIso = new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
+          setElecEndTime(localIso);
+        } else {
+          setElecEndTime('');
+        }
       }
 
       // 2. Fetch Stats
-      const statsRes = await fetch('/api/admin/stats');
-      if (!statsRes.ok) throw new Error('Failed to load election stats.');
-      const statsData = await statsRes.json();
-      setStats(statsData);
+      const statsData = await safeFetchJson<Stats>('/api/admin/stats').catch(() => null);
+      if (statsData) {
+        setStats(statsData);
+      }
 
       // 3. Fetch Audit Logs
-      const auditRes = await fetch('/api/admin/audit-logs');
-      if (auditRes.ok) {
-        const auditData = await auditRes.json();
+      const auditData = await safeFetchJson<AuditLog[]>('/api/admin/audit-logs').catch(() => null);
+      if (auditData) {
         setAuditLogs(auditData);
       }
 
       // 4. Fetch Student Roster
-      const rosterRes = await fetch('/api/admin/students');
-      if (rosterRes.ok) {
-        const rosterData = await rosterRes.json();
+      const rosterData = await safeFetchJson<Student[]>('/api/admin/students').catch(() => null);
+      if (rosterData) {
         setStudents(rosterData);
       }
     } catch (err: any) {
@@ -260,7 +281,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onLogout }) => {
     }
 
     try {
-      const res = await fetch('/api/admin/candidates', {
+      await safeFetchJson('/api/admin/candidates', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -270,9 +291,6 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onLogout }) => {
           manifesto: 'None of the Above (NOTA) - Reject all candidate nominations.'
         })
       });
-
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Failed to add NOTA option.');
 
       setAlertMsg({ type: 'success', text: 'Official NOTA (None of the Above) ballot option added successfully!' });
       loadDashboardData();
@@ -304,7 +322,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onLogout }) => {
         : '/api/admin/candidates';
       const method = editingCandidate ? 'PUT' : 'POST';
 
-      const res = await fetch(url, {
+      await safeFetchJson(url, {
         method,
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -314,9 +332,6 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onLogout }) => {
           manifesto: finalManifesto
         })
       });
-
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Failed to save candidate.');
 
       setAlertMsg({ 
         type: 'success', 
@@ -337,10 +352,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onLogout }) => {
     }
 
     try {
-      const res = await fetch(`/api/admin/candidates/${id}`, { method: 'DELETE' });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Failed to delete candidate.');
-
+      await safeFetchJson(`/api/admin/candidates/${id}`, { method: 'DELETE' });
       setAlertMsg({ type: 'success', text: `Candidate "${name}" removed successfully.` });
       loadDashboardData();
     } catch (err: any) {
@@ -356,7 +368,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onLogout }) => {
     }
 
     try {
-      const res = await fetch('/api/admin/election/status', {
+      await safeFetchJson('/api/admin/election/status', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -365,9 +377,6 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onLogout }) => {
           endTime: elecEndTime ? new Date(elecEndTime).toISOString() : null
         })
       });
-
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Failed to update election.');
 
       setAlertMsg({ type: 'success', text: 'Election configuration updated successfully.' });
       loadDashboardData();
@@ -378,9 +387,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onLogout }) => {
 
   const handleResendSingleCode = async (id: number, name: string) => {
     try {
-      const res = await fetch(`/api/admin/students/${id}/resend-code`, { method: 'POST' });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Failed to resend code.');
+      const data = await safeFetchJson<{ student: GeneratedCode }>(`/api/admin/students/${id}/resend-code`, { method: 'POST' });
       setSingleStudentCodeModal(data.student);
       setAlertMsg({ type: 'success', text: `Access code regenerated & email dispatched for "${name}".` });
       loadDashboardData();
@@ -411,19 +418,25 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onLogout }) => {
           body: JSON.stringify({ csvText: text })
         });
 
-        const data = await res.json();
-        if (!res.ok) {
-          if (data.details) {
-            // CSV formatting errors
-            throw new Error(`CSV Validation Error:\n${data.details.join('\n')}`);
-          }
-          throw new Error(data.error || 'Failed to import CSV roster.');
+        const rawText = await res.text();
+        let data: any = null;
+        if (rawText && rawText.trim()) {
+          try {
+            data = JSON.parse(rawText);
+          } catch (e) {}
         }
 
-        setRecentGeneratedCodes(data.students);
+        if (!res.ok) {
+          if (data?.details) {
+            throw new Error(`CSV Validation Error:\n${data.details.join('\n')}`);
+          }
+          throw new Error(data?.error || 'Failed to import CSV roster.');
+        }
+
+        setRecentGeneratedCodes(data?.students || []);
         setAlertMsg({
           type: 'success',
-          text: `Successfully imported ${data.count} students! Click the download button below to save their access codes.`
+          text: `Successfully imported ${data?.count || 0} students! Click the download button below to save their access codes.`
         });
         
         // Open codes modal to let the user copy/download
@@ -440,7 +453,6 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onLogout }) => {
     reader.readAsText(file);
   };
 
-
   const handleClearRoster = async () => {
     if (!window.confirm('WARNING: This will permanently delete ALL students and ALL votes cast in this election. This action cannot be undone! Do you want to proceed?')) {
       return;
@@ -449,12 +461,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onLogout }) => {
     setRosterLoading(true);
     setAlertMsg(null);
     try {
-      const res = await fetch('/api/admin/students', {
+      await safeFetchJson('/api/admin/students', {
         method: 'DELETE'
       });
-
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Failed to clear student roster.');
 
       setRecentGeneratedCodes([]);
       setAlertMsg({

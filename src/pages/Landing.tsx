@@ -85,11 +85,14 @@ export const Landing: React.FC<LandingProps> = ({
   const fetchLiveResults = useCallback(async (showLoading = false) => {
     if (showLoading) setLiveLoading(true);
     try {
-      const res = await fetch('/api/public/live-results');
+      const res = await fetch('/api/public/live-results', { cache: 'no-store' });
       if (res.ok) {
-        const data = await res.json() as LiveResultsData;
-        setLiveData(data);
-        setLastRefreshedAt(new Date().toLocaleTimeString());
+        const text = await res.text();
+        if (text && text.trim()) {
+          const data = JSON.parse(text) as LiveResultsData;
+          setLiveData(data);
+          setLastRefreshedAt(new Date().toLocaleTimeString());
+        }
       }
     } catch (err) {
       console.warn('Could not fetch live results:', err);

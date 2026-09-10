@@ -48,6 +48,34 @@ type AppStep =
   | 'admin'
   | 'election-closed';
 
+// Safe API fetcher with cache: 'no-store' and resilient JSON parsing
+async function safeFetchJson<T = any>(url: string, init?: RequestInit): Promise<T> {
+  const res = await fetch(url, {
+    ...init,
+    cache: 'no-store',
+    headers: {
+      'Accept': 'application/json',
+      ...(init?.headers || {})
+    }
+  });
+  
+  const text = await res.text();
+  let data: any = null;
+  if (text && text.trim()) {
+    try {
+      data = JSON.parse(text);
+    } catch (e) {
+      console.warn(`Non-JSON response from ${url}:`, text.slice(0, 100));
+    }
+  }
+
+  if (!res.ok) {
+    throw new Error(data?.error || `Request failed with status ${res.status}`);
+  }
+
+  return data as T;
+}
+
 export const App: React.FC = () => {
   const [user, setUser] = useState<User | null>(null);
   const [election, setElection] = useState<ElectionConfig | null>(null);
@@ -68,21 +96,16 @@ export const App: React.FC = () => {
 
       // Pre-fetch Election Info for landing countdown
       try {
-        const elecRes = await fetch('/api/election');
-        if (elecRes.ok) {
-          const elecData = await elecRes.json() as ElectionConfig;
-          setElection(elecData);
-        }
+        const elecData = await safeFetchJson<ElectionConfig>('/api/election');
+        setElection(elecData);
       } catch (e) {
         // Ignored if unauthenticated
       }
 
       // Fetch session details
-      const sessionRes = await fetch('/api/auth/me');
-      if (!sessionRes.ok) throw new Error('Session request failed.');
-      const sessionData = await sessionRes.json();
+      const sessionData = await safeFetchJson<{ authenticated: boolean; user?: User }>('/api/auth/me');
 
-      if (sessionData.authenticated) {
+      if (sessionData.authenticated && sessionData.user) {
         const loggedUser = sessionData.user as User;
         setUser(loggedUser);
         await syncUserNavigation(loggedUser);
@@ -111,9 +134,7 @@ export const App: React.FC = () => {
 
     // Voter (student) has not voted, check election parameters
     try {
-      const elecRes = await fetch('/api/election');
-      if (!elecRes.ok) throw new Error('Failed to fetch election config.');
-      const elecData = await elecRes.json() as ElectionConfig;
+      const elecData = await safeFetchJson<ElectionConfig>('/api/election');
       setElection(elecData);
 
       if (!elecData || elecData.status !== 'open') {
@@ -121,11 +142,8 @@ export const App: React.FC = () => {
       } else {
         // Load candidates list
         setCandidatesLoading(true);
-        const candRes = await fetch('/api/candidates');
-        if (candRes.ok) {
-          const candData = await candRes.json();
-          setCandidates(candData);
-        }
+        const candData = await safeFetchJson<Candidate[]>('/api/candidates');
+        setCandidates(candData);
         setStep('candidates');
       }
     } catch (err: any) {
@@ -143,16 +161,11 @@ export const App: React.FC = () => {
   const handleStudentLogin = async (email: string, accessCode: string) => {
     setError(null);
     try {
-      const res = await fetch('/api/auth/student/login', {
+      const data = await safeFetchJson<User>('/api/auth/student/login', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ email, accessCode })
       });
-
-      const data = await res.json();
-      if (!res.ok) {
-        throw new Error(data.error || 'Student login failed.');
-      }
 
       setUser(data);
       await syncUserNavigation(data);
@@ -165,16 +178,11 @@ export const App: React.FC = () => {
   const handleAdminLogin = async (username: string, envPasswordString: string) => {
     setError(null);
     try {
-      const res = await fetch('/api/auth/admin/login', {
+      const data = await safeFetchJson<User>('/api/auth/admin/login', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ username, password: envPasswordString })
       });
-
-      const data = await res.json();
-      if (!res.ok) {
-        throw new Error(data.error || 'Admin login failed.');
-      }
 
       setUser(data);
       await syncUserNavigation(data);
@@ -186,7 +194,7 @@ export const App: React.FC = () => {
 
   const handleLogout = async () => {
     try {
-      await fetch('/api/auth/logout', { method: 'POST' });
+      await fetch('/api/auth/logout', { method: 'POST', cache: 'no-store' });
     } catch (err) {
       console.error('Logout error:', err);
     }
@@ -203,16 +211,11 @@ export const App: React.FC = () => {
     if (!selectedCandidate) return;
     setError(null);
     try {
-      const res = await fetch('/api/vote', {
+      const data = await safeFetchJson<{ receipt: ReceiptData }>('/api/vote', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ candidateId: selectedCandidate.id })
       });
-
-      const data = await res.json();
-      if (!res.ok) {
-        throw new Error(data.error || 'Failed to submit vote.');
-      }
 
       if (data.receipt) {
         setReceiptData(data.receipt);
