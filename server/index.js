@@ -293,45 +293,57 @@ function requireAdmin(req, res, next) {
     next();
 }
 
-// Helper to parse CSV text
+// Helper to parse CSV text with BOM and quote safety
+function parseCsvLine(line) {
+    const values = [];
+    let current = '';
+    let inQuotes = false;
+    for (let j = 0; j < line.length; j++) {
+        const char = line[j];
+        if (char === '"') {
+            inQuotes = !inQuotes;
+        } else if (char === ',' && !inQuotes) {
+            values.push(current.trim());
+            current = '';
+        } else {
+            current += char;
+        }
+    }
+    values.push(current.trim());
+    return values;
+}
+
 function parseCSV(text) {
-    const lines = text.split(/\r?\n/);
-    const results = [];
-    const headers = [];
-    
+    if (!text) return [];
+    // Strip UTF-8 BOM
+    const cleanText = text.replace(/^\uFEFF|\uFFFE/, '').trim();
+    const lines = cleanText.split(/\r?\n/);
     if (lines.length === 0) return [];
     
     // Parse header
-    const firstLine = lines[0].split(',');
-    for (let h of firstLine) {
-        headers.push(h.trim().toLowerCase());
+    const headers = [];
+    const headerCols = parseCsvLine(lines[0]);
+    for (let h of headerCols) {
+        headers.push(h.replace(/^["']+|["']+$/g, '').trim().toLowerCase());
     }
     
+    const results = [];
     for (let i = 1; i < lines.length; i++) {
         const line = lines[i].trim();
         if (!line) continue;
         
-        const values = [];
-        let current = '';
-        let inQuotes = false;
-        
-        for (let j = 0; j < line.length; j++) {
-            const char = line[j];
-            if (char === '"') {
-                inQuotes = !inQuotes;
-            } else if (char === ',' && !inQuotes) {
-                values.push(current.trim());
-                current = '';
-            } else {
-                current += char;
-            }
-        }
-        values.push(current.trim());
-        
+        const values = parseCsvLine(line);
         const row = {};
+        
         headers.forEach((header, index) => {
-            row[header] = values[index] || '';
+            row[header] = (values[index] !== undefined ? values[index] : '').replace(/^["']+|["']+$/g, '').trim();
         });
+
+        // Numeric column fallbacks if headers are non-standard
+        row['_col0'] = (values[0] || '').replace(/^["']+|["']+$/g, '').trim();
+        row['_col1'] = (values[1] || '').replace(/^["']+|["']+$/g, '').trim();
+        row['_col2'] = (values[2] || '').replace(/^["']+|["']+$/g, '').trim();
+        
         results.push(row);
     }
     return results;
@@ -650,14 +662,53 @@ app.post('/api/admin/students/import', requireAuth, requireAdmin, async (req, re
         const row = parsedRows[i];
         const rowNum = i + 2; // header is row 1
         
-        const studentId = (row.student_id || row['student id'] || '').trim();
-        const studentName = (row.student_name || row['student name'] || row.name || '').trim();
-        const collegeEmail = (row.college_email || row['college email'] || row.email || '').trim();
+        const studentId = (
+            row.student_id || 
+            row['student id'] || 
+            row.studentid || 
+            row.roll || 
+            row.roll_no || 
+            row['roll no'] || 
+            row.roll_number || 
+            row['roll number'] || 
+            row.id || 
+            row.reg_no || 
+            row.regno || 
+            row._col0 || 
+            ''
+        ).toString().trim();
+
+        const studentName = (
+            row.student_name || 
+            row['student name'] || 
+            row.studentname || 
+            row.name || 
+            row.full_name || 
+            row['full name'] || 
+            row.student || 
+            row._col1 || 
+            ''
+        ).toString().trim();
+
+        const collegeEmail = (
+            row.college_email || 
+            row['college email'] || 
+            row.collegeemail || 
+            row.email || 
+            row.email_id || 
+            row.student_email || 
+            row['student email'] || 
+            row.mail || 
+            row._col2 || 
+            ''
+        ).toString().trim();
         
         if (!studentId || !studentName || !collegeEmail) {
-            errors.push(`Row ${rowNum}: Missing required fields (student_id, student_name, college_email).`);
+            errors.push(`Row ${rowNum}: Missing required fields (Roll ID, Name, or Email).`);
             continue;
         }
+        
+        const emailLower = collegeEmail.toLowerCase();
         
         const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
         if (!emailRegex.test(emailLower)) {

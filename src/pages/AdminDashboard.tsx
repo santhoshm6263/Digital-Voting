@@ -453,6 +453,18 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onLogout }) => {
     reader.readAsText(file);
   };
 
+  const downloadSampleCSV = () => {
+    const csvContent = 'student_id,student_name,college_email\n23F41A0568,MURUGAN SANTHOSH,santhosh@gmail.com\n23F41A0569,N NOAM KUMAR,noam@outlook.com\n23F41A0570,N PAVITHRA,pavithra@yahoo.com\n';
+    const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.setAttribute("href", url);
+    link.setAttribute("download", "students_import_template.csv");
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+  };
+
   const handleClearRoster = async () => {
     if (!window.confirm('WARNING: This will permanently delete ALL students and ALL votes cast in this election. This action cannot be undone! Do you want to proceed?')) {
       return;
@@ -904,6 +916,16 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onLogout }) => {
                 ✉️ Email Codes to Voters
               </button>
               
+              <button
+                type="button"
+                onClick={downloadSampleCSV}
+                className="btn btn-secondary"
+                style={{ padding: '0.5rem 0.875rem', fontSize: '0.875rem' }}
+                title="Download standard CSV template file"
+              >
+                📄 Template CSV
+              </button>
+
               <label className="btn btn-primary" style={{ padding: '0.5rem 1rem', fontSize: '0.875rem', cursor: 'pointer', margin: 0 }}>
                 📤 Import Students CSV
                 <input 
